@@ -7,3 +7,5 @@ access.log
 *.tar.gz
 tests/__pycache__/
 .local/
+*:Zone.Identifier
+cs3404_capstone_3729509/
