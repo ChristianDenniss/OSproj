@@ -98,6 +98,12 @@ static void spawn_child(server_ctx_t *srv, const char *command)
             break;
         }
     }
+    if (slot == NULL)
+    {
+        /* child_count and the slot table should stay in sync; refuse rather than crash. */
+        shell_printf("[exec] refused: no free child slot\n");
+        return;
+    }
     snprintf(slot->command, sizeof(slot->command), "%s", command);
 
     /*
