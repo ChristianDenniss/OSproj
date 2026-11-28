@@ -13,9 +13,10 @@ WORK=$(mktemp -d /tmp/webshell-load.XXXXXX)
 LOG="$WORK/access.log"
 
 mkfifo "$WORK/admin"
+# Open the write end first: starting the server with only a read end blocks on open().
+exec 3> "$WORK/admin"
 "$BIN" -p "$PORT" -r ./www -l "$LOG" < "$WORK/admin" > "$WORK/server.out" 2> "$WORK/server.err" &
 PID=$!
-exec 3> "$WORK/admin"
 sleep 1
 
 fd_count()

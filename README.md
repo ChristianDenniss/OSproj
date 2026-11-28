@@ -81,7 +81,7 @@ $ make clean && make
 
 $ make test
 cache_test: all checks passed
-Ran 61 tests in 19.510s
+Ran 61 tests in 19.638s
 OK
 ```
 
@@ -99,10 +99,18 @@ Partial-write evidence (`make demo-slow`):
 [demo] OK: non-blocking send returned EAGAIN under a slow reader
 ```
 
-Load sample (sanitizer build, keep-alive; no throughput target claimed):
+Concurrent load under the sanitizer build (no throughput target claimed):
 
 ```
-$ ab -n 2000 -c 50 -k http://127.0.0.1:18080/index.html
-Complete requests: 2000
-Failed requests:   0
+$ ab -n 10000 -c 50 http://127.0.0.1:18080/index.html
+Complete requests:      10000
+Failed requests:        0
+
+$ ab -k -n 10000 -c 50 http://127.0.0.1:18080/index.html
+Complete requests:      10000
+Failed requests:        0
+Keep-Alive requests:    10000
+
+[webshell] Stopped. requests=20000 ... log_written=20000 log_lost=0
+# sanitizer stderr empty; process exit 0
 ```

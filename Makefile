@@ -56,6 +56,8 @@ package: clean
 	mkdir -p /tmp/$(PACKAGE_NAME)
 	rsync -a \
 		--exclude '.git' \
+		--exclude '.gitignore' \
+		--exclude '.gitattributes' \
 		--exclude '.local' \
 		--exclude 'build' \
 		--exclude 'webshell' \
