@@ -11,7 +11,7 @@ One-liner:
 
 ## 1. Processes, threads, ownership
 
-There is **one process**, two main roles inside it:
+Theres **one process**, two main roles inside it:
 
 | Role | Thread | Owns | Must not do |
 | --- | --- | --- | --- |
@@ -46,14 +46,14 @@ Sticky line:
 ## 2. Why this shape (not thread-per-client, not sync disk in the loop)
 
 **Not one thread per client.** Spec wants `poll` multiplexing. Thread-per-client
-hides the concurrency model and makes shared cache/counters messier.
+hides the concurrency model and makes shared cache/counters  messier.
 
 > **Thread-per-client is hiring a personal waiter per table.**
 > **`poll` is one waiter with a checklist of every table.**
 
 **Why a worker at all.** `O_NONBLOCK` on a socket means network ops can return
 `EAGAIN`. A regular-file `read`/`open` can still block. If the event loop did
-that inline, one slow disk op stalls every client.
+that inline, one slow disk op stalls every client,.
 
 > **Nonblocking sockets are “I’ll text you back.”**
 > **Disk reads are still “standing at the counter.”**
@@ -64,7 +64,7 @@ Code: `src/http_server.c` (loop), `src/io_worker.c` (worker + rings + notify pip
 
 ## 3. What `poll` watches
 
-Each loop iteration rebuilds the FD set (`server_run_event_loop`):
+Each loop itteration rebuilds the FD set (`server_run_event_loop`):
 
 | FD | When armed | Meaning |
 | --- | --- | --- |
@@ -75,7 +75,7 @@ Each loop iteration rebuilds the FD set (`server_run_event_loop`):
 | signal self-pipe | always | SIGINT/SIGTERM recorded (`main.c`) |
 
 `POLLOUT` is **not** requested while waiting on disk (`WAIT_FILE` / `WAIT_PAGE`).
-Waiting for a file is not writable work (`client_poll_events`).
+Waiting for a file isnt writable work (`client_poll_events`).
 
 > **We only ask “can I write?” when we actually have bytes in hand.**
 
@@ -111,7 +111,7 @@ header send offsets, file FD + `file_id_t`, body offsets, `stage[4096]`,
 log reservation flags, deadlines.
 
 > **The state machine is a to-do list stapled to each customer.**
-> We never guess. We look at the state and do the next safe thing.
+> We never guess. We look at the state and do the next  safe thing.
 
 
 ## 5. One GET, step by step (human + exact mechanics)
@@ -145,7 +145,7 @@ Parser details (`http.c`): request line, header names/values, case-insensitive
 HTTP/1.0 keep-alive is opt-in, unsupported methods → 405.
 
 > **HTTP headers are a letter. `\r\n\r\n` is the blank line before the body.**
-> We don’t open the letter until that blank line shows up.
+> We dont open the letter until that blank line shows up.
 
 ### 5.3 Resolve the file — `WAIT_FILE`
 
@@ -163,7 +163,7 @@ MIME covered: `.html` `.css` `.js` `.json` `.png` (+ default octet-stream).
 
 > **`openat` path walking is a museum tour with a guide.**
 > Only rooms off the main hall. No `..` tunnels, no symlink portals.
-> That is how `../secret.txt` stays forbidden.
+> That is how `../secret.txt` stays forbiden.
 
 ### 5.4 Send headers — `SENDING_HEADERS`
 
@@ -179,7 +179,7 @@ MIME covered: `.html` `.css` `.js` `.json` `.png` (+ default octet-stream).
 
 ### 5.5 Body pages — `WAIT_PAGE` / `SENDING_BODY`
 
-Stream in `WS_PAGE_SIZE` (4096) chunks; never whole-file allocate.
+Stream in `WS_PAGE_SIZE` (4096) chunks; never whole-file alocate.
 
 For page index `body_loaded / 4096`:
 
@@ -199,8 +199,8 @@ Fairness: `PAGES_PER_DRIVE` / `TRANSACTIONS_PER_DRIVE` caps so one hot client
 cannot starve others in a single `client_drive` call.
 
 > **Page cache = whiteboard of photocopied book pages.**
-> **Staging = photocopy onto the customer’s tray** before you walk over —
-> erasing the whiteboard doesn’t blank their tray.
+> **Staging = photocopy onto the customers tray** before you walk over —
+> erasing the whiteboard doesnt blank their tray.
 
 ### 5.6 Finish — `finish_transaction`
 
@@ -227,7 +227,7 @@ cannot starve others in a single `client_drive` call.
 
 > **HEAD is sniffing the plate, not eating it.**
 > **Pipelining is stacking tickets on the rail.**
-> **Slow client = clogged straw — sip-send, don’t assume one gulp finishes it.**
+> **Slow client = clogged straw — sip-send, dont assume one gulp finishes it.**
 
 
 ## 7. Cache + worker (technical loop)
@@ -249,7 +249,7 @@ cannot starve others in a single `client_drive` call.
 
 Same rings also carry `IO_JOB_OPEN` and `IO_JOB_LOG`.
 
-If the job pool is saturated: stay in `WAIT_*`, bump `io_deferred`, retry when
+If the job pool is  saturated: stay in `WAIT_*`, bump `io_deferred`, retry when
 `io_jobs_in_use < job_limit`.
 
 Cache (`cache.c`):
@@ -262,7 +262,7 @@ Cache (`cache.c`):
 
 > **LRU cache is a tiny fridge.** Popular leftovers stay; cold stuff gets tossed.
 > **This is an application page cache** — class concept made visible — not a
-> claim we replaced the kernel page cache.
+> claim we replaced teh kernel page cache.
 
 
 ## 8. Admin console
@@ -287,7 +287,7 @@ STDIN is in the **same** `poll` array as sockets (`shell.c` / `http_server.c`).
 5. Never blocking-`wait` inside the network path for long commands
 
 > **Admin STDIN is the manager walkie-talkie on the same headset as tables.**
-> **`exec` sends a busser — you don’t freeze until they return.**
+> **`exec` sends a busser — you dont freeze until they return.**
 > **A zombie is a busser who finished but never clocked out.**
 
 
@@ -310,8 +310,8 @@ Ring: fixed capacity (`LOG_RING_CAPACITY`), FIFO, no silent overwrite of
 unread records; admission waits instead.
 
 > **Log ring = circular notepad.**
-> Full notepad → stop taking new deli numbers, don’t scribble over evidence,
-> don’t make the waiter do slow pen work mid-rush.
+> Full notepad → stop taking new deli numbers, dont scribble over evidence,
+> dont make the waiter do slow pen work mid-rush.
 
 
 ## 10. Shutdown
@@ -329,7 +329,7 @@ On `shutdown` command or SIGINT/SIGTERM (via self-pipe):
    - destroy cache, close root/log FDs, free heap / sync objects
 
 Signal handlers only: bump `sig_atomic_t` + write 1 byte to self-pipe.
-No malloc, no cleanup inside the handler.
+No malloc, no cleanup inside the handler,.
 
 > **Signal handlers are the fire alarm, not the fire drill.**
 > They yell. The event loop walks the exit plan.
