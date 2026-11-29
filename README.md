@@ -7,9 +7,10 @@ Track B (webshell)
 ## Purpose
 
 `webshell` is an unprivileged HTTP/1.1 static file server in strict C11. It
-extends Lab 07 with a single-threaded `poll(2)` event loop, one background
-filesystem worker, a fixed 4 KiB page cache, a local admin console, a bounded
-access-log ring, and graceful shutdown. Correctness under AddressSanitizer and
+extends Lab 07 with a single-threaded `poll(2)` event loop (one thread owns
+the sockets; a second worker thread handles disk), a fixed 4 KiB page cache
+(4096-byte frames), a local admin console, a bounded access-log ring, and
+graceful shutdown. Correctness under AddressSanitizer and
 UndefinedBehaviorSanitizer is required; production features are not.
 
 ## Architecture
@@ -19,7 +20,7 @@ UndefinedBehaviorSanitizer is required; production features are not.
 | `main.c` | CLI, signal self-pipe, lifecycle |
 | `http_server.c` | Listener/clients, poll loop, response driving |
 | `http.c` | Parser, path decoding, `openat` walk, MIME, headers |
-| `cache.c` | Page-aligned 4096-byte frames, LRU, hit/miss |
+| `cache.c` | Page-aligned 4096-byte frames (one 4 KiB page each), LRU, hit/miss |
 | `io_worker.c` | Worker thread; open/read/log jobs on bounded rings |
 | `logger.c` | Bounded access-log ring and formatting |
 | `shell.c` | STDIN admin commands and async diagnostic children |
@@ -69,7 +70,8 @@ make package      # build cs3404_capstone_3729509.tar.gz
 ./webshell [-p port] [-r docroot] [-l access.log] [-c frames] [-j jobs] [-L logcap]
 ```
 
-Defaults: port 8080, `./www`, 64 frames. Admin commands: `status`,
+Defaults: port 8080 (unprivileged), `./www`, 64 frames (256 KiB of
+cached payload at 4096 bytes per page). Admin commands: `status`,
 `cache stats`, `cache flush`, `exec <cmd>`, `shutdown`, `help`.
 
 ## Verification (Ubuntu WSL2)
@@ -90,16 +92,17 @@ encoded, symlink), FIFO rejection, LRU under a 2-frame cache, worker saturation,
 admin under load, async `exec`, `/proc` FD hygiene, log wraparound, drain vs
 deadline abort.
 
-Partial-write evidence (`make demo-slow`):
+Partial-write evidence (`make demo-slow`; 8 MiB body, tiny client receive buffer):
 
 ```
 [demo] before: send_would_block=0
-[demo] mid-transfer (262144 B): send_would_block=1
-[demo] after: send_would_block=1 received=8388608/8388608
+[demo] mid-transfer (262144 B): send_would_block=1   # 256 KiB received so far
+[demo] after: send_would_block=1 received=8388608/8388608  # full 8 MiB
 [demo] OK: non-blocking send returned EAGAIN under a slow reader
 ```
 
-Concurrent load under the sanitizer build (no throughput target claimed):
+Concurrent load under the sanitizer build (no throughput target claimed;
+10000 requests at concurrency 50):
 
 ```
 $ ab -n 10000 -c 50 http://127.0.0.1:18080/index.html

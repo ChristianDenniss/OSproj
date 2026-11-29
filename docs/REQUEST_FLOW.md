@@ -107,7 +107,8 @@ Per-client states in `http_server.h` / driven by `client_drive`:
 Errors still go through a bounded header/body send path, then usually close.
 
 Each client tracks: `fd`, `generation`, peer IP, RX buffer, parsed request,
-header send offsets, file FD + `file_id_t`, body offsets, `stage[4096]`,
+header send offsets, file FD + `file_id_t`, body offsets,
+`stage[4096]` (one page / staging buffer for the chunk being sent),
 log reservation flags, deadlines.
 
 > **The state machine is a to-do list stapled to each customer.**
@@ -122,7 +123,7 @@ Example: `GET /index.html HTTP/1.1` with `Host`, default HTTP/1.1 keep-alive.
 
 1. Listener readable → `accept`
 2. `set_nonblocking` + `set_cloexec` on the new FD
-3. Place in a free `clients[]` slot (`MAX_CLIENTS`), `generation++`,
+3. Place in a free `clients[]` slot (`MAX_CLIENTS` = 64 seats), `generation++`,
    `inet_ntop` peer IP, `state = READING_REQ`
 
 > **Generation is a guest wristband.**
@@ -131,7 +132,8 @@ Example: `GET /index.html HTTP/1.1` with `Host`, default HTTP/1.1 keep-alive.
 
 ### 5.2 Read and parse — `READING_REQ`
 
-1. `recv` into `rx_buf` (may need several `POLLIN` events; bounded by `REQ_BUF_SIZE`)
+1. `recv` into `rx_buf` (may need several `POLLIN` events; bounded by
+   `REQ_BUF_SIZE` = 8192 bytes for the request head)
 2. `http_parse_request(buf, len, capacity, &request)`
    - `PARSE_INCOMPLETE` → return to poll
    - `PARSE_FAILED` → `error_status` (400/405/431/414/…) → error response path
@@ -179,9 +181,10 @@ MIME covered: `.html` `.css` `.js` `.json` `.png` (+ default octet-stream).
 
 ### 5.5 Body pages — `WAIT_PAGE` / `SENDING_BODY`
 
-Stream in `WS_PAGE_SIZE` (4096) chunks; never whole-file alocate.
+Stream in `WS_PAGE_SIZE` (4096-byte) chunks — one cache/file page of body
+data each, not HTTP headers; never whole-file alocate.
 
-For page index `body_loaded / 4096`:
+For page index `body_loaded / 4096` (bytes so far ÷ one page):
 
 1. `cache_lookup(&file_id, page_index, stage, &got)`
    - **hit** → `stage_len = got`, `SENDING_BODY`
@@ -254,8 +257,9 @@ If the job pool is  saturated: stay in `WAIT_*`, bump `io_deferred`, retry when
 
 Cache (`cache.c`):
 
-- `posix_memalign` pool, `WS_PAGE_SIZE` frames, addresses % 4096 == 0
-- Default `CACHE_DEFAULT_FRAMES` = 64
+- `posix_memalign` pool, `WS_PAGE_SIZE` frames (4096 bytes = one page each),
+  addresses % 4096 == 0 (page-aligned)
+- Default `CACHE_DEFAULT_FRAMES` = 64 (64 × 4096 = 256 KiB of cached payload)
 - LRU: free frame first, else smallest `last_used` tick
 - `cache_flush` invalidates frames, increments `epoch`
 - `cache stats` via admin: hits, misses, ratio, frames_used/capacity
@@ -354,11 +358,11 @@ No malloc, no cleanup inside the handler,.
 make
 ./webshell                      # admin on this terminal
 # elsewhere:
-curl -i http://127.0.0.1:8080/
+curl -i http://127.0.0.1:8080/          # default unprivileged port
 curl -i --path-as-is http://127.0.0.1:8080/../secret.txt
 make test                       # 61 automated tests
-make demo-slow                  # forces send_would_block
-bash tests/load_check.sh ./webshell 10000 50
+make demo-slow                  # forces send_would_block (8 MiB slow reader)
+bash tests/load_check.sh ./webshell 10000 50   # 10k reqs, concurrency 50
 ```
 
 If you remember nothing else:
