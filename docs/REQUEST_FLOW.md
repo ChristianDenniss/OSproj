@@ -1,35 +1,41 @@
-# How webshell actually works (human version)
+# How webshell actually works
 
-This is the “explain it like I’m talking” walkthrough. Same server as the
-official `README.md`, just less textbook.
+Human explanations + the real technical path. Same server as `README.md`.
 
-One-liner for the whole project:
+One-liner:
 
 > **webshell is basically a tiny nginx we built by hand** — one polite waiter
-> taking orders from every table at once, plus one kitchen guy who only does
-> the slow disk work.
+> taking orders from every table at once (`poll` event loop), plus one kitchen
+> guy who only does the slow disk work (I/O worker thread).
 
 
-## The two people running the restaurant
+## 1. Processes, threads, ownership
 
-There is **one process**, but inside it there are two roles:
+There is **one process**, two main roles inside it:
 
-1. **The event loop** (front of house)
-   - Talks to browsers (sockets)
-   - Talks to you on the keyboard (admin STDIN)
-   - Owns the menu board / cache metadata
-   - Never stands still waiting on the oven
-
-2. **The I/O worker** (kitchen)
-   - Opens files, reads 4 KB chunks, writes `access.log`
-   - Never walks out and talks to a customer directly
+| Role | Thread | Owns | Must not do |
+| --- | --- | --- | --- |
+| Event loop | main | sockets, `client_conn_t`, cache metadata, counters, admin STDIN, child reaping | block on regular-file disk I/O |
+| I/O worker | `pthread` | open/stat/`pread`, batch `access.log` writes | touch live client sockets |
 
 ```
- browsers ──► [ event loop / poll ] ──jobs──► [ worker ]
-                   ▲                         │
-                   └──── “done” pipe ────────┘
- you typing ──► admin commands into the same poll loop
+  ┌─────────────────────────────────────────────────────────────┐
+  │  webshell process                                           │
+  │                                                             │
+  │   event-loop thread              I/O worker thread          │
+  │   ─────────────────              ────────────────           │
+  │   poll(2)                        waits on job queue         │
+  │   accept / recv / send           openat / pread             │
+  │   HTTP state machine             batch-write access.log     │
+  │   cache metadata                 signals notify pipe        │
+  │   admin STDIN / waitpid(WNOHANG)                            │
+  │                                                             │
+  │   diagnostic children (`exec <cmd>`): own process groups    │
+  └─────────────────────────────────────────────────────────────┘
 ```
+
+Queue mutexes protect **only** the job/completion rings — never disk or
+network I/O across a lock.
 
 Sticky line:
 
@@ -37,287 +43,326 @@ Sticky line:
 > “table 3’s ready / kitchen dinged / boss typed something.”
 
 
-## Why not one thread per client?
+## 2. Why this shape (not thread-per-client, not sync disk in the loop)
 
-That’s the Express/Go “spawn a handler” comfort zone.
-
-Here the assignment wants the low-level version: **one loop juggling many
-sockets**. Thread-per-client would hide the thing we’re supposed to show.
-
-Sticky line:
+**Not one thread per client.** Spec wants `poll` multiplexing. Thread-per-client
+hides the concurrency model and makes shared cache/counters messier.
 
 > **Thread-per-client is hiring a personal waiter per table.**
 > **`poll` is one waiter with a checklist of every table.**
 
-
-## Why a worker thread exists at all
-
-Making a socket nonblocking means network calls can say “not yet.”
-
-Reading a normal file off disk can **still freeze you**.
-
-If the event loop itself did `read(file)`, one slow disk hit stalls every
-browser. So the loop writes a sticky note to the kitchen and keeps serving.
-
-Sticky line:
+**Why a worker at all.** `O_NONBLOCK` on a socket means network ops can return
+`EAGAIN`. A regular-file `read`/`open` can still block. If the event loop did
+that inline, one slow disk op stalls every client.
 
 > **Nonblocking sockets are “I’ll text you back.”**
 > **Disk reads are still “standing at the counter.”**
-> **The worker is the guy we send to the counter so the waiter doesn’t freeze.**
+> **The worker is who we send to the counter so the waiter doesn’t freeze.**
+
+Code: `src/http_server.c` (loop), `src/io_worker.c` (worker + rings + notify pipe).
 
 
-## What a connection is (state machine in plain English)
+## 3. What `poll` watches
 
-Each client is a little checklist of where we are:
+Each loop iteration rebuilds the FD set (`server_run_event_loop`):
+
+| FD | When armed | Meaning |
+| --- | --- | --- |
+| listening socket | not draining | `accept` new clients |
+| each client socket | while open | `POLLIN` in `READING_REQ`; `POLLOUT` only when bytes are pending (`SENDING_HEADERS` / `SENDING_BODY`) |
+| worker notify pipe | always | completions ready (`io_worker_take_completions`) |
+| `STDIN_FILENO` | while admin input open | admin line data (`shell_on_readable`) |
+| signal self-pipe | always | SIGINT/SIGTERM recorded (`main.c`) |
+
+`POLLOUT` is **not** requested while waiting on disk (`WAIT_FILE` / `WAIT_PAGE`).
+Waiting for a file is not writable work (`client_poll_events`).
+
+> **We only ask “can I write?” when we actually have bytes in hand.**
+
+
+## 4. Connection state machine
+
+Per-client states in `http_server.h` / driven by `client_drive`:
 
 ```
-READING_REQ      → still collecting the HTTP ask
-WAIT_FILE        → kitchen is opening/statting the file
-SENDING_HEADERS  → pushing the HTTP header text out
-WAIT_PAGE        → need the next 4 KB chunk (cache or disk)
-SENDING_BODY     → pushing that chunk out
-then either next request (keep-alive) or hang up
+ READING_REQ
+      │  headers complete (or error response prepared)
+      ▼
+ WAIT_FILE ──── worker OPEN job ────┐
+      │                             │
+      ▼                             │
+ SENDING_HEADERS ◄──────────────────┘
+      │  headers fully sent
+      ├──── HEAD / empty body ──► finish_transaction → READING_REQ or close
+      ▼
+ WAIT_PAGE ◄──────────────────────────────┐
+      │  cache hit or worker READ done    │
+      ▼                                   │
+ SENDING_BODY ── more body remain ────────┘
+      │  body complete
+      ▼
+ finish_transaction → READING_REQ (keep-alive) or close
 ```
 
-Sticky line:
+Errors still go through a bounded header/body send path, then usually close.
 
-> **The state machine is just a to-do list stapled to each customer.**
+Each client tracks: `fd`, `generation`, peer IP, RX buffer, parsed request,
+header send offsets, file FD + `file_id_t`, body offsets, `stage[4096]`,
+log reservation flags, deadlines.
+
+> **The state machine is a to-do list stapled to each customer.**
 > We never guess. We look at the state and do the next safe thing.
 
 
-## One GET from click to bytes
+## 5. One GET, step by step (human + exact mechanics)
 
-Imagine: `GET /index.html HTTP/1.1`
+Example: `GET /index.html HTTP/1.1` with `Host`, default HTTP/1.1 keep-alive.
 
-### 1) Accept — seat the customer
+### 5.1 Accept — seat the customer
 
-New TCP connection shows up on the listening socket.
-
-We `accept`, mark the FD nonblocking, drop them in a free seat
-(`MAX_CLIENTS` seats), stamp a **generation** number, save their IP.
-
-Sticky line:
+1. Listener readable → `accept`
+2. `set_nonblocking` + `set_cloexec` on the new FD
+3. Place in a free `clients[]` slot (`MAX_CLIENTS`), `generation++`,
+   `inet_ntop` peer IP, `state = READING_REQ`
 
 > **Generation is a guest wristband.**
-> If they leave and someone else sits in the same chair, old kitchen tickets
-> with the old wristband get ignored.
+> Same chair, new guest → old kitchen tickets with the old wristband are ignored
+> (stale completions check slot + generation).
 
+### 5.2 Read and parse — `READING_REQ`
 
-### 2) Read the request — take the order in pieces
+1. `recv` into `rx_buf` (may need several `POLLIN` events; bounded by `REQ_BUF_SIZE`)
+2. `http_parse_request(buf, len, capacity, &request)`
+   - `PARSE_INCOMPLETE` → return to poll
+   - `PARSE_FAILED` → `error_status` (400/405/431/414/…) → error response path
+   - `PARSE_COMPLETE` → `header_len` marks consumed bytes (pipelining remainder stays)
+3. If draining → close (no new requests)
+4. `logger_reserve` — if full, set `waiting_for_log`, bump `log_deferred`, return
+   (backpressure; do not block the loop; do not silently drop)
 
-Browsers can dribble the request. We `recv` into a buffer until we see the
-blank line `\r\n\r\n` that means “headers are done.”
-
-Parser (`http_parse_request`) then figures out method, path, version,
-keep-alive, etc.
-
-Sticky line:
+Parser details (`http.c`): request line, header names/values, case-insensitive
+`Connection` tokens (not naive substring), HTTP/1.1 requires `Host`,
+HTTP/1.0 keep-alive is opt-in, unsupported methods → 405.
 
 > **HTTP headers are a letter. `\r\n\r\n` is the blank line before the body.**
-> We don’t open the letter until the blank line shows up.
+> We don’t open the letter until that blank line shows up.
 
+### 5.3 Resolve the file — `WAIT_FILE`
 
-### 3) Reserve a log line — grab a ticket stub first
+1. `http_decode_path`: strip query, percent-decode once, reject bad escapes /
+   controls / `..` components; `/` → `/index.html`
+2. `submit_open` → worker `IO_JOB_OPEN` with slot + generation + cache epoch
+3. Worker: `http_open_file(root_fd, path, …)` — component `openat` with
+   `O_RDONLY|O_NOFOLLOW|O_CLOEXEC` (dirs) / `O_NONBLOCK` on final file;
+   reject symlinks, directories, FIFOs, non-regular files; `fstat`
+4. Completion → event loop verifies generation; on success build headers via
+   `http_format_header` (status, MIME from `http_mime_type`, `Content-Length`,
+   `Connection`) and enter `SENDING_HEADERS`
 
-Before we really serve, we reserve a slot in the access-log ring.
-
-If the log is backed up, we wait to admit more work instead of “forgetting”
-to log or freezing the whole server.
-
-Sticky line:
-
-> **Log reserve is taking a number at the deli before they make your sandwich.**
-> No number, no sandwich — but the line doesn’t lock up the building.
-
-
-### 4) Open the file safely — don’t leave the restaurant
-
-Path decoding strips `?query`, percent-decodes once, kills `..` tricks.
-
-Then the **worker** walks the path under the `www` root using `openat` +
-`O_NOFOLLOW` — folder by folder — like a bouncer checking each door.
-
-Symlinks and weird special files get rejected. `secret.txt` outside `www`
-stays outside.
-
-Sticky line:
+MIME covered: `.html` `.css` `.js` `.json` `.png` (+ default octet-stream).
 
 > **`openat` path walking is a museum tour with a guide.**
-> You only enter rooms off the main hall. No secret tunnels (`..`), no
-> “this door is actually a portal” (symlinks).
+> Only rooms off the main hall. No `..` tunnels, no symlink portals.
+> That is how `../secret.txt` stays forbidden.
+
+### 5.4 Send headers — `SENDING_HEADERS`
+
+1. `send_pending` on `hdr_buf` / `hdr_sent` using `send(..., MSG_NOSIGNAL)`
+2. Short write → keep offset; `EAGAIN`/`EWOULDBLOCK` → `send_would_block++`, return 0
+3. When done:
+   - no body (HEAD or `body_total == 0`) → `finish_transaction`
+   - else → `WAIT_PAGE` or `SENDING_BODY` if stage already filled
+
+> **Partial `send` is pouring into a cup that fills halfway.**
+> Keep the pitcher. Come back on `POLLOUT`.
+> **`send_would_block` is the tally that this really happened** (`make demo-slow`).
+
+### 5.5 Body pages — `WAIT_PAGE` / `SENDING_BODY`
+
+Stream in `WS_PAGE_SIZE` (4096) chunks; never whole-file allocate.
+
+For page index `body_loaded / 4096`:
+
+1. `cache_lookup(&file_id, page_index, stage, &got)`
+   - **hit** → `stage_len = got`, `SENDING_BODY`
+   - **miss** → `submit_read` (`IO_JOB_READ` / `pread`); on completion
+     `cache_insert`, copy into `stage`, then send
+2. `SENDING_BODY` uses the same `send_pending` / partial-write logic on `stage`
+3. After a full stage send: if `body_sent < body_total` → back to `WAIT_PAGE`
+
+`file_id_t` = device + inode + size + mtime_sec + mtime_nsec (`file_id_from_stat`).
+
+Staging exists so `cache flush` / LRU eviction cannot invalidate bytes still
+being sent to a slow client.
+
+Fairness: `PAGES_PER_DRIVE` / `TRANSACTIONS_PER_DRIVE` caps so one hot client
+cannot starve others in a single `client_drive` call.
+
+> **Page cache = whiteboard of photocopied book pages.**
+> **Staging = photocopy onto the customer’s tray** before you walk over —
+> erasing the whiteboard doesn’t blank their tray.
+
+### 5.6 Finish — `finish_transaction`
+
+1. `requests_served++`
+2. `logger_append(peer, method, target, status, body bytes or 0 for HEAD)`
+3. Clear log reservation
+4. Keep-alive: `memmove` unconsumed RX bytes past `header_len`, `reset_response`,
+   `READING_REQ`
+5. Else: `close_client` (one close path; release file FD, log reservation, slot)
+
+> **Keep-alive = customer stays for another order.**
+> **Close = bus the table.**
 
 
-### 5) Send headers — announce what you’re about to ship
+## 6. HEAD, pipelining, slow readers
 
-We build status / Content-Type / Content-Length / Connection and `send`.
-
-`send` can accept only part of it. That’s normal. We remember the offset and
-come back when `poll` says writable again.
-
-Every time we hit `EAGAIN`, we bump `send_would_block`.
-
-Sticky line:
-
-> **Partial `send` is pouring a drink into a cup that fills halfway.**
-> You don’t throw the pitcher out. You wait and pour the rest.
-> **`send_would_block` is the tally mark that this actually happened.**
-
-
-### 6) Send the body in 4 KB pages — not the whole file at once
-
-Big files are not `malloc`’d whole. We go page by page (4096 bytes):
-
-1. Check cache
-2. Hit → copy into this client’s private `stage` buffer → send
-3. Miss → kitchen `pread`s that page → we insert into cache → copy → send
-4. Repeat until done
-
-Why copy to `stage`? Because cache can flush/evict while a slow client is
-still sipping. We don’t want to be mid-send holding a rug someone yanked.
-
-Sticky line:
-
-> **The page cache is a whiteboard of photocopies of book pages.**
-> **Staging is photocopying the page onto the customer’s tray** before you
-> walk it over — so erasing the whiteboard doesn’t blank their tray.
-
-
-### 7) Finish — close the ticket
-
-Count the request, fill the log line, then either:
-
-- keep-alive: shift any leftover pipelined bytes and take the next order, or
-- close the seat
-
-Sticky line:
-
-> **Keep-alive is the customer staying at the table for another order.**
-> **Closing is busing the table.**
-
-
-## HEAD, pipelining, “slow reader”
-
-- **HEAD** = same trip to the kitchen for size/type, but you don’t carry the
-  food out. Still tell them how big it would have been.
-- **Pipelining** = they slid two order slips across at once; we do them in
-  order from the same buffer.
-- **Slow reader** = their mouth is tiny; our pour (`send`) keeps pausing.
-  That’s what `make demo-slow` proves.
-
-Sticky line:
+| Case | Behavior |
+| --- | --- |
+| HEAD | Same open/header metadata; `send_body = false`; log bytes 0 |
+| Pipelined requests | Leftover bytes in `rx_buf` parsed next, in order |
+| Partial / slow client | Offsets + `POLLOUT`; `send_would_block` counts `EAGAIN` |
+| HTTP/1.0 | Closes by default unless `Connection: keep-alive` |
+| HTTP/1.1 | Persistent unless `Connection: close` |
 
 > **HEAD is sniffing the plate, not eating it.**
 > **Pipelining is stacking tickets on the rail.**
-> **A slow client is a clogged straw — the server must sip-send, not assume
-> one gulp finishes the drink.**
+> **Slow client = clogged straw — sip-send, don’t assume one gulp finishes it.**
 
 
-## Cache in one breath
+## 7. Cache + worker (technical loop)
 
-Fixed pool of 64 frames × 4096 bytes (by default). Addresses are page-aligned.
+```
+ event loop                            worker
+ ─────────                             ──────
+ cache_lookup hit? ──yes──► stage+send
+        │ no
+        ▼
+ submit READ (slot, gen, epoch, off) ─► pread into job buffer
+        │                               │
+        │◄──── completion via notify ───┘
+ verify generation / epoch
+ cache_insert
+ copy to client stage[]
+ send_pending
+```
 
-LRU = when full, kick out the page we haven’t touched in the longest time.
+Same rings also carry `IO_JOB_OPEN` and `IO_JOB_LOG`.
 
-Keys include device/inode/size/mtime so “same path, new file” doesn’t serve
-yesterday’s bytes by accident.
+If the job pool is saturated: stay in `WAIT_*`, bump `io_deferred`, retry when
+`io_jobs_in_use < job_limit`.
 
-Admin:
+Cache (`cache.c`):
 
-- `cache stats` → scoreboard
-- `cache flush` → erase the whiteboard, bump epoch so old in-flight kitchen
-  results don’t repopulate it like zombies
+- `posix_memalign` pool, `WS_PAGE_SIZE` frames, addresses % 4096 == 0
+- Default `CACHE_DEFAULT_FRAMES` = 64
+- LRU: free frame first, else smallest `last_used` tick
+- `cache_flush` invalidates frames, increments `epoch`
+- `cache stats` via admin: hits, misses, ratio, frames_used/capacity
 
-Sticky line:
-
-> **LRU cache is a tiny fridge.** Popular leftovers stay. Weird old stuff
-> gets tossed when you need shelf space.
-> **Our cache is not the kernel’s cache** — it’s the app-level demo of the
-> idea from class.
+> **LRU cache is a tiny fridge.** Popular leftovers stay; cold stuff gets tossed.
+> **This is an application page cache** — class concept made visible — not a
+> claim we replaced the kernel page cache.
 
 
-## Admin console
+## 8. Admin console
 
-Your keyboard is just another FD in `poll`.
+STDIN is in the **same** `poll` array as sockets (`shell.c` / `http_server.c`).
 
-| Command | Plain English |
+| Command | What it does |
 | --- | --- |
-| `status` | dashboard: uptime, clients, requests, bytes |
-| `cache stats` | fridge scoreboard |
-| `cache flush` | empty the fridge |
-| `exec <cmd>` | run a helper script in the back without pausing service |
-| `shutdown` | start closing time |
+| `status` | uptime, `active_clients`, `requests_served`, `bytes_sent`, plus extras (`send_would_block`, children, …) |
+| `cache stats` | hit/miss/ratio/frames used |
+| `cache flush` | `cache_flush`, print new epoch |
+| `exec <cmd>` | async `fork` + `execve("/bin/sh", {"sh","-c",cmd,...})` |
+| `shutdown` | `server_begin_shutdown` |
+| `help` | list commands |
 
-`exec` forks a child and **does not wait in the network loop**. Kids get
-reaped later with nonblocking `waitpid`.
+`exec` details:
 
-Sticky line:
+1. Refuse if `child_count >= MAX_CHILDREN` or no free slot
+2. Child: `setpgid(0,0)`, restore SIGPIPE, stdin ← `/dev/null`, `execve`, `_exit(127)` on failure
+3. Parent: `setpgid(pid,pid)`, track PID + start time
+4. Reap: `shell_reap_children` → `waitpid(-1, ..., WNOHANG)` in the loop
+5. Never blocking-`wait` inside the network path for long commands
 
 > **Admin STDIN is the manager walkie-talkie on the same headset as tables.**
-> **`exec` is telling a busser to go do a task — you don’t stand there frozen
-> until they get back.**
-> **A zombie process is a busser who finished but never clocked out.**
+> **`exec` sends a busser — you don’t freeze until they return.**
+> **A zombie is a busser who finished but never clocked out.**
 
 
-## Access log
+## 9. Access logging
 
-Ring buffer in memory → worker periodically dumps batches to `access.log`.
+Required format:
 
-Format is basically a security-camera caption per request:
+```text
+[Timestamp] ClientIP "METHOD /path" Status Bytes
+```
 
-`[time] ip "METHOD /path" status bytes`
+Flow:
 
-Sticky line:
+1. Reserve slot on admit (`logger_reserve`)
+2. Append on completion/abort (`logger_append` / release)
+3. Periodic / high-water flush → worker `IO_JOB_LOG` writes outside the event loop
+4. Shutdown flushes remaining records before joining the worker
 
-> **The log ring is a circular notepad.**
-> When it’s full we stop taking new numbered tickets instead of scribbling
-> over old evidence or making the waiter do slow pen work mid-rush.
+Ring: fixed capacity (`LOG_RING_CAPACITY`), FIFO, no silent overwrite of
+unread records; admission waits instead.
+
+> **Log ring = circular notepad.**
+> Full notepad → stop taking new deli numbers, don’t scribble over evidence,
+> don’t make the waiter do slow pen work mid-rush.
 
 
-## Shutdown / closing time
+## 10. Shutdown
 
-1. Stop seating new customers (close listener)
-2. Kick idle lingerers
-3. Finish (or time-limit) plates already walking out
-4. Flush the notepad to disk
-5. Tell helpers to go home (SIGTERM, then SIGKILL if needed)
-6. Join the kitchen thread, free memory, exit clean under ASan
+Lifecycle: `RUNNING → DRAINING → EXIT`
 
-Signals (Ctrl+C) do almost nothing themselves — they just ring a tiny bell
-pipe so the loop wakes up and does shutdown properly.
+On `shutdown` command or SIGINT/SIGTERM (via self-pipe):
 
-Sticky line:
+1. `server_begin_shutdown` — close listener; close idle `READING_REQ` clients;
+   mark in-flight `keep_alive = false`
+2. Drain sends until idle or `SHUTDOWN_DRAIN_MS` deadline (then abort stragglers)
+3. `server_close` order:
+   - `shell_terminate_children` (SIGTERM to process group, then SIGKILL after grace)
+   - flush logs / stop + join worker
+   - destroy cache, close root/log FDs, free heap / sync objects
 
-> **Signal handlers are a fire alarm, not the fire drill.**
+Signal handlers only: bump `sig_atomic_t` + write 1 byte to self-pipe.
+No malloc, no cleanup inside the handler.
+
+> **Signal handlers are the fire alarm, not the fire drill.**
 > They yell. The event loop walks the exit plan.
 
 
-## Where the code lives (if someone says “show me”)
+## 11. Where to read in the source
 
-| “Where’s the ___?” | File |
+| Concern | File |
 | --- | --- |
-| waiter / poll loop | `src/http_server.c` |
-| reading the order / path bouncer | `src/http.c` |
-| fridge | `src/cache.c` |
-| kitchen | `src/io_worker.c` |
-| notepad | `src/logger.c` |
-| walkie-talkie + helpers | `src/shell.c` |
-| startup + alarm bell | `src/main.c` |
+| `poll` loop, accept, `client_drive`, shutdown | `src/http_server.c` / `.h` |
+| Parse, path decode, `openat` walk, MIME, headers | `src/http.c` / `.h` |
+| Aligned LRU frames | `src/cache.c` / `.h` |
+| Job rings + worker thread + notify pipe | `src/io_worker.c` / `.h` |
+| Access-log ring | `src/logger.c` / `.h` |
+| Admin commands + children | `src/shell.c` / `.h` |
+| CLI, signal self-pipe | `src/main.c` |
 
 
-## Try it yourself
+## 12. Observe it
 
 ```bash
 make
-./webshell
-# other terminal:
+./webshell                      # admin on this terminal
+# elsewhere:
 curl -i http://127.0.0.1:8080/
-make test
-make demo-slow          # proves the half-pour / EAGAIN thing
-bash tests/load_check.sh
+curl -i --path-as-is http://127.0.0.1:8080/../secret.txt
+make test                       # 61 automated tests
+make demo-slow                  # forces send_would_block
+bash tests/load_check.sh ./webshell 10000 50
 ```
 
-If you remember nothing else, remember this:
+If you remember nothing else:
 
 > **One poll loop owns the customers and the fridge inventory.
 > One worker owns the slow disk chores.
-> Everything is bounded, resumable, and cleaned up on the way out.**
+> Everything is bounded, resumable, generation-safe, and cleaned up on the way out.**
