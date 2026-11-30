@@ -1008,6 +1008,114 @@ h3
     color: var(--text);
 }
 
+/* ------------------------------------------------------- fullscreen, zoom */
+
+.panel h2
+{
+    position: relative;
+    padding-right: 34px;
+}
+
+.maxbtn
+{
+    position: absolute;
+    top: -2px;
+    right: 0;
+    width: 26px;
+    height: 24px;
+    padding: 0;
+    font-size: 14px;
+    line-height: 1;
+}
+
+body.has-max
+{
+    overflow: hidden;
+}
+
+body.has-max::before
+{
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    background: #05070acc;
+}
+
+.panel.maximized
+{
+    position: fixed;
+    inset: 14px;
+    z-index: 50;
+    max-height: none;
+    overflow: auto;
+    box-shadow: 0 10px 60px #000;
+}
+
+.panel.maximized .feed,
+.panel.maximized .whist,
+.panel.maximized .console
+{
+    max-height: none;
+    height: auto;
+    min-height: 60vh;
+}
+
+.panel.maximized .cache-grid
+{
+    grid-template-columns: repeat(auto-fill, 34px);
+}
+
+.panel.maximized .frame
+{
+    height: 34px;
+}
+
+#diagram-panel.maximized
+{
+    display: flex;
+    flex-direction: column;
+}
+
+#diagram-panel.maximized .diagram
+{
+    flex: 1;
+    min-height: 0;
+}
+
+#diagram-panel.maximized .dsvg
+{
+    height: 100%;
+}
+
+.diagram
+{
+    position: relative;
+    overflow: hidden;
+}
+
+.dsvg.grabbing
+{
+    cursor: grabbing;
+}
+
+.dzoom
+{
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    display: flex;
+    gap: 4px;
+    z-index: 2;
+}
+
+.dzoom button
+{
+    min-width: 28px;
+    padding: 3px 7px;
+    background: #171b24e6;
+}
+
 @media (max-width: 1300px)
 {
     main { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }

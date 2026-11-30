@@ -133,9 +133,131 @@ const Diagram = (() =>
         el("g", { id: "dslots" }, svg);
         el("g", { id: "dparticles" }, svg);
 
-        svg.addEventListener("click", onClick);
+        svg.addEventListener("click", onClick, true);
+        setupZoom(host);
         requestAnimationFrame(animate);
         setTimeout(playLoop, gap);
+    }
+
+    /* ------------------------------------------------------- zoom, pan */
+
+    const view = { x: 0, y: 0, w: VIEW_W, h: VIEW_H };
+    let dragged = false;
+
+    function applyView()
+    {
+        svg.setAttribute("viewBox", `${view.x} ${view.y} ${view.w} ${view.h}`);
+    }
+
+    function toSvg(clientX, clientY)
+    {
+        const pt = svg.createSVGPoint();
+        pt.x = clientX;
+        pt.y = clientY;
+        return pt.matrixTransform(svg.getScreenCTM().inverse());
+    }
+
+    function zoomAt(factor, cx, cy)
+    {
+        const w = Math.min(VIEW_W * 1.5, Math.max(VIEW_W / 8, view.w * factor));
+        const scale = w / view.w;
+        view.x = cx - (cx - view.x) * scale;
+        view.y = cy - (cy - view.y) * scale;
+        view.w = w;
+        view.h = view.h * scale;
+        applyView();
+    }
+
+    function resetView()
+    {
+        Object.assign(view, { x: 0, y: 0, w: VIEW_W, h: VIEW_H });
+        applyView();
+    }
+
+    function setupZoom(host)
+    {
+        const bar = document.createElement("div");
+        bar.className = "dzoom";
+        bar.innerHTML = '<button type="button" data-z="in" title="zoom in">+</button>'
+            + '<button type="button" data-z="out" title="zoom out">−</button>'
+            + '<button type="button" data-z="fit" title="fit everything">fit</button>';
+        host.appendChild(bar);
+        bar.addEventListener("click", (ev) =>
+        {
+            const b = ev.target.closest("[data-z]");
+            if (!b)
+            {
+                return;
+            }
+            ev.stopPropagation();
+            const cx = view.x + view.w / 2;
+            const cy = view.y + view.h / 2;
+            if (b.dataset.z === "in")
+            {
+                zoomAt(0.75, cx, cy);
+            }
+            else if (b.dataset.z === "out")
+            {
+                zoomAt(1 / 0.75, cx, cy);
+            }
+            else
+            {
+                resetView();
+            }
+        });
+
+        svg.addEventListener("wheel", (ev) =>
+        {
+            ev.preventDefault();
+            const p = toSvg(ev.clientX, ev.clientY);
+            zoomAt(ev.deltaY > 0 ? 1.15 : 1 / 1.15, p.x, p.y);
+        }, { passive: false });
+
+        let start = null;
+        svg.addEventListener("pointerdown", (ev) =>
+        {
+            if (ev.button !== 0)
+            {
+                return;
+            }
+            start = { x: ev.clientX, y: ev.clientY, vx: view.x, vy: view.y, id: ev.pointerId };
+            dragged = false;
+        });
+        svg.addEventListener("pointermove", (ev) =>
+        {
+            if (!start)
+            {
+                return;
+            }
+            const dx = ev.clientX - start.x;
+            const dy = ev.clientY - start.y;
+            if (!dragged && Math.hypot(dx, dy) < 5)
+            {
+                return;
+            }
+            if (!dragged)
+            {
+                dragged = true;
+                svg.setPointerCapture(start.id);
+                svg.classList.add("grabbing");
+            }
+            const perPixel = view.w / svg.getBoundingClientRect().width;
+            view.x = start.vx - dx * perPixel;
+            view.y = start.vy - dy * perPixel;
+            applyView();
+        });
+        const end = () =>
+        {
+            start = null;
+            svg.classList.remove("grabbing");
+        };
+        svg.addEventListener("pointerup", end);
+        svg.addEventListener("pointercancel", end);
+        svg.addEventListener("dblclick", (ev) =>
+        {
+            const p = toSvg(ev.clientX, ev.clientY);
+            zoomAt(0.6, p.x, p.y);
+        });
     }
 
     function buildCache(capacity)
@@ -565,6 +687,13 @@ const Diagram = (() =>
 
     function onClick(ev)
     {
+        if (dragged)
+        {
+            dragged = false;
+            ev.stopPropagation();
+            ev.preventDefault();
+            return;
+        }
         const t = ev.target;
         const frame = t.closest("[data-frame]");
         if (frame)

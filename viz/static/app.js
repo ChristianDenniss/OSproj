@@ -600,6 +600,45 @@ async function docRootLoop()
     setTimeout(docRootLoop, 10000);
 }
 
+function setMaximized(panel, on)
+{
+    document.querySelectorAll(".panel.maximized").forEach((p) =>
+    {
+        p.classList.remove("maximized");
+        p.querySelector(".maxbtn").textContent = "⛶";
+    });
+    if (on)
+    {
+        panel.classList.add("maximized");
+        panel.querySelector(".maxbtn").textContent = "✕";
+    }
+    document.body.classList.toggle("has-max", on);
+}
+
+document.querySelectorAll(".panel > h2").forEach((h2) =>
+{
+    const button = document.createElement("button");
+    button.className = "maxbtn";
+    button.type = "button";
+    button.title = "full screen (Esc to close)";
+    button.textContent = "⛶";
+    button.addEventListener("click", (ev) =>
+    {
+        ev.stopPropagation();
+        const panel = h2.parentElement;
+        setMaximized(panel, !panel.classList.contains("maximized"));
+    });
+    h2.appendChild(button);
+});
+
+document.addEventListener("keydown", (ev) =>
+{
+    if (ev.key === "Escape" && document.querySelector(".panel.maximized"))
+    {
+        setMaximized(null, false);
+    }
+});
+
 document.querySelectorAll("[data-speed]").forEach((b) =>
     b.addEventListener("click", () => Diagram.setSpeed(b.dataset.speed)));
 
