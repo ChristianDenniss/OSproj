@@ -34,7 +34,7 @@ const QUICK = ["status", "cache stats", "cache flush", "exec sleep 5", "exec ls 
 
 const ACTORS = ["main", "worker", "kernel", "child", "admin"];
 
-const cursors = { feed: 0, flash: 0, console: 0 };
+const cursors = { feed: 0, flash: 0, console: 0, flow: 0 };
 const feed = [];
 const shownActors = new Set(ACTORS);
 let paused = false;
@@ -345,6 +345,12 @@ function render(s)
     snap = s;
     renderStats(s);
     renderDemoButtons(s);
+    Diagram.update(s);
+    Diagram.enqueue(s.flows);
+    for (const f of s.flows)
+    {
+        cursors.flow = Math.max(cursors.flow, f.seq);
+    }
     renderConns(s);
     renderLoop(s);
     renderWorker(s);
@@ -554,7 +560,7 @@ async function tick()
     {
         try
         {
-            const s = await api(`/api/snapshot?feed=${cursors.feed}&flash=${cursors.flash}&console=${cursors.console}`);
+            const s = await api(`/api/snapshot?feed=${cursors.feed}&flash=${cursors.flash}&console=${cursors.console}&flow=${cursors.flow}`);
             render(s);
         }
         catch (err)
@@ -594,6 +600,10 @@ async function docRootLoop()
     setTimeout(docRootLoop, 10000);
 }
 
+document.querySelectorAll("[data-speed]").forEach((b) =>
+    b.addEventListener("click", () => Diagram.setSpeed(b.dataset.speed)));
+
+Diagram.build();
 tick();
 inspectorLoop();
 docRootLoop();

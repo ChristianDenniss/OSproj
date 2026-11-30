@@ -16,6 +16,22 @@
 </header>
 
 <main>
+    <section class="panel span-2" id="diagram-panel">
+        <h2>Live flow <small>every dot is a real system call, replayed in order; click any box for its permissions and why</small></h2>
+        <div class="dcontrols">
+            <span class="muted">replay speed</span>
+            <button data-speed="slow">slow</button><button data-speed="normal" class="on">normal</button><button data-speed="fast">fast</button>
+            <span id="dqueue" class="muted">live</span>
+            <span class="dlegend">
+                <span class="k-info">request / data</span><span class="k-ok">success</span><span class="k-bad">refused</span>
+                <span class="k-miss">cache miss</span><span class="k-warn">back-pressure / evict</span><span class="k-signal">signal</span>
+            </span>
+        </div>
+        <div id="diagram" class="diagram"></div>
+        <div id="dcaption" class="dcaption"></div>
+        <div class="try" id="try"></div>
+    </section>
+
     <section class="panel span-2" id="conn-panel">
         <h2>Connections <small>one card per accepted socket; the highlighted step is the state right now</small></h2>
         <div id="conns" class="conns"></div>
@@ -63,11 +79,6 @@
         <div id="children"></div>
     </section>
 
-    <section class="panel" id="try-panel">
-        <h2>Try it <small>the visualizer sends these to the server</small></h2>
-        <div class="try" id="try"></div>
-    </section>
-
     <section class="panel" id="console-panel">
         <h2>Admin console <small>the server's real stdin and stdout</small></h2>
         <div id="console" class="console"></div>
@@ -90,6 +101,7 @@
     </section>
 </main>
 
+<script src="/diagram.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

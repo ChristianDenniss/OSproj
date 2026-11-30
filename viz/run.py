@@ -36,7 +36,7 @@ from tracer import TraceParser, strace_command  # noqa: E402
 
 POLL_TEXT = "status\ncache stats\n"
 STATIC = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
-          "/style.css": ("style.css", "text/css")}
+          "/diagram.js": ("diagram.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
 BIG_SIZE = 8 * 1024 * 1024
 
 
@@ -331,7 +331,8 @@ def make_handler(viz):
                 self.end_headers()
                 self.wfile.write(body)
             elif url.path == "/api/snapshot":
-                after = {"feed": int(query.get("feed", 0)), "flash": int(query.get("flash", 0))}
+                after = {"feed": int(query.get("feed", 0)), "flash": int(query.get("flash", 0)),
+                         "flow": int(query.get("flow", 0))}
                 self.send_json(viz.model.snapshot(after, int(query.get("console", 0))))
             elif url.path == "/api/inspect":
                 self.send_json(viz.model.inspect(query.get("type"), query.get("key")))

@@ -56,6 +56,10 @@ class Model:
         self.feed_seq = 0
         self.console = deque(maxlen=300)
         self.console_seq = 0
+        self.flows = deque(maxlen=3000)
+        self.flow_seq = 0
+        self.flow_published = 0
+        self.flow_last = {}
         self.version = 0
 
     # ------------------------------------------------------------------ feed
@@ -64,6 +68,27 @@ class Model:
         self.feed_seq += 1
         self.feed.append({"seq": self.feed_seq, "ts": ts or now(), "actor": actor, "kind": kind,
                           "text": text, "ref": ref})
+
+    def flow(self, src, dst, label, kind="info", cid=None, group=None, size=0, ts=None, ref=None):
+        """One arrow on the diagram. Bursts of the same group on the same edge merge into one arrow
+        with a count, as long as the browser has not fetched it yet."""
+        ts = ts or now()
+        key = (src, dst, cid, group) if group else None
+        if key is not None:
+            last = self.flow_last.get(key)
+            if last is not None and last["seq"] > self.flow_published and ts - last["ts"] < 0.4:
+                last["count"] += 1
+                last["size"] += size
+                last["label"] = label
+                return
+        self.flow_seq += 1
+        entry = {"seq": self.flow_seq, "ts": ts, "src": src, "dst": dst, "label": label, "kind": kind,
+                 "cid": cid, "group": group, "count": 1, "size": size, "ref": ref}
+        self.flows.append(entry)
+        if key is not None:
+            self.flow_last[key] = entry
+            if len(self.flow_last) > 500:
+                self.flow_last.clear()
 
     def console_line(self, text, source="server"):
         self.console_seq += 1
@@ -234,6 +259,7 @@ class Model:
                  "why": "fork(): a copy of the server process. Between fork and exec only async-signal-safe calls are allowed, because the worker thread may have held a lock at the moment of the fork."}]}
         self.children[c.ret] = child
         self.emit("main", f"fork() for exec: child pid {c.ret}", ref={"type": "child", "pid": c.ret}, ts=c.ts)
+        self.flow("main", "children", f"fork() pid {c.ret}", ts=c.ts, ref={"type": "child", "id": c.ret})
 
     def main_setpgid(self, c):
         if len(c.args) >= 1:
@@ -257,6 +283,8 @@ class Model:
             child["wait_status"] = status.strip("[]{}")
             self.emit("main", f"waitpid reaped pid {c.ret} ({child['wait_status']}): no zombie left",
                       ref={"type": "child", "pid": c.ret}, ts=c.ts)
+            self.flow("main", "children", f"waitpid() reaps {c.ret}", kind="ok", ts=c.ts,
+                      ref={"type": "child", "id": c.ret})
 
     def main_kill(self, c):
         if len(c.args) < 2:
@@ -271,6 +299,8 @@ class Model:
             child["setup"].append({"by": "parent", "call": c.text(200),
                                    "why": f"Shutdown: send {c.args[1]} to {scope}, then SIGKILL after 2 s if it is still running."})
             self.emit("main", f"{c.args[1]} sent to {scope} of pid {abs(target)}", ref={"type": "child", "pid": abs(target)}, ts=c.ts)
+            self.flow("main", "children", f"kill({c.args[0]}, {c.args[1]})", kind="warn", ts=c.ts,
+                      ref={"type": "child", "id": abs(target)})
 
     def main_exit_group(self, c):
         self.phase = "stopped"
@@ -325,6 +355,9 @@ class Model:
         self.conn_by_fd[c.ret] = cid
         self.track_fd(c.ret, "client", f"client socket #{cid} ({peer})", c, conn=cid)
         self.emit("main", f"#{cid} accepted from {peer} on fd {c.ret}", ref={"type": "conn", "id": cid}, ts=c.ts)
+        ref = {"type": "conn", "id": cid}
+        self.flow("client", "listener", "connect", cid=cid, ts=c.ts, ref=ref)
+        self.flow("listener", "main", f"accept() = fd {c.ret}", cid=cid, ts=c.ts, ref=ref)
 
     main_accept4 = main_accept
 
@@ -387,16 +420,20 @@ class Model:
         conn["queue"].append(txn)
         conn["log_wait"] = False
         self.emit("main", f"#{conn['id']} request {method} {target}", ref={"type": "conn", "id": conn["id"]}, ts=ts)
+        self.flow("client", "main", f"recv: {method} {target}"[:60], cid=conn["id"], ts=ts,
+                  ref={"type": "conn", "id": conn["id"]})
         if conn["active"] is None:
-            self.activate_next(conn)
+            self.activate_next(conn, ts)
 
-    def activate_next(self, conn):
+    def activate_next(self, conn, ts=None):
         if not conn["queue"]:
             return None
         txn = conn["queue"].pop(0)
         conn["active"] = txn
         if txn["method"] in ("GET", "HEAD") and txn["decode_status"] == 0:
             conn["state"] = "WAIT_FILE"
+            self.flow("main", "worker", f"job: open {txn['decoded']}"[:60], cid=conn["id"], ts=ts,
+                      ref={"type": "conn", "id": conn["id"]})
         else:
             conn["state"] = "SENDING_HEADERS"
         return txn
@@ -414,12 +451,15 @@ class Model:
             data, _ = decode_string(c.args[1]) if len(c.args) > 1 else ("", False)
             self.begin_response(conn, txn, data, requested, c.ts)
 
+        ref = {"type": "conn", "id": conn["id"]}
         if c.ret is None or c.ret < 0:
             if c.err in ("EAGAIN", "EWOULDBLOCK"):
                 conn["would_block"] += 1
                 txn["eagain"] += 1
                 self.emit("main", f"#{conn['id']} send() would block (EAGAIN): kernel send buffer full, now waiting for POLLOUT",
-                          ref={"type": "conn", "id": conn["id"]}, kind="warn", ts=c.ts)
+                          ref=ref, kind="warn", ts=c.ts)
+                self.flow("main", "client", "EAGAIN: send buffer full", kind="warn", cid=conn["id"], group="eagain",
+                          ts=c.ts, ref=ref)
             return
 
         conn["bytes_out"] += c.ret
@@ -428,9 +468,12 @@ class Model:
             txn["partial"] += 1
             if txn["partial"] <= 3:
                 self.emit("main", f"#{conn['id']} partial write: kernel took {c.ret} of {requested} bytes; the rest stays staged",
-                          ref={"type": "conn", "id": conn["id"]}, kind="warn", ts=c.ts)
+                          ref=ref, kind="warn", ts=c.ts)
 
         if not txn["header_done"]:
+            status = txn["status"]
+            self.flow("main", "client", f"send: {status} headers", kind="ok" if status and status < 400 else "bad",
+                      cid=conn["id"], ts=c.ts, ref=ref)
             txn["header_sent"] += c.ret
             if txn["header_sent"] >= (txn["header_len"] or 0):
                 txn["header_done"] = True
@@ -443,7 +486,8 @@ class Model:
             return
 
         txn["body_sent"] += c.ret
-        self.account_pages(txn)
+        self.flow("main", "client", "send: body", cid=conn["id"], group="body", size=c.ret, ts=c.ts, ref=ref)
+        self.account_pages(txn, conn["id"], c.ts)
         if txn["body_sent"] >= txn["content_length"]:
             self.finish_txn(conn, txn, c.ts)
         elif txn["body_sent"] % PAGE == 0 and txn["status"] == 200:
@@ -476,7 +520,7 @@ class Model:
     def body_expected(txn):
         return txn["method"] != "HEAD" and txn["content_length"] > 0
 
-    def account_pages(self, txn):
+    def account_pages(self, txn, cid=None, ts=None):
         if txn["status"] != 200 or not txn["file_path"]:
             return
         last_page = (txn["body_sent"] - 1) // PAGE
@@ -484,20 +528,24 @@ class Model:
             page = txn["accounted"]
             txn["accounted"] += 1
             if page in txn["read_pages"]:
+                self.flow("cache", "main", f"copy page {page}", cid=cid, group="copy", size=PAGE, ts=ts)
                 continue
             txn["hits"] += 1
             self.cache_hit((txn["file_path"], page))
+            self.flow("cache", "main", f"HIT page {page}", kind="ok", cid=cid, group="hit", size=PAGE, ts=ts)
 
     def finish_txn(self, conn, txn, ts):
         txn["finished"] = ts
         txn["why"] = explain.explain_status(txn)
         conn["active"] = None
+        self.flow("main", "ring", f"log record: {txn['status']} {txn['target']}"[:60], cid=conn["id"], group="logrec",
+                  ts=ts, ref={"type": "log"})
         if txn["status"] == 200 and txn["method"] == "GET" and txn["content_length"] > PAGE:
             pages = (txn["content_length"] + PAGE - 1) // PAGE
             self.emit("main", f"#{conn['id']} done: {pages} pages, {txn['hits']} cache hits, {txn['misses']} misses, "
                               f"{txn['partial']} partial writes, {txn['eagain']} EAGAIN",
                       ref={"type": "conn", "id": conn["id"]}, ts=ts)
-        if self.activate_next(conn) is None:
+        if self.activate_next(conn, ts) is None:
             conn["state"] = "READING_REQ" if txn["keep_alive"] is not False else "CLOSING"
 
     def main_close(self, c):
@@ -516,6 +564,7 @@ class Model:
             return
         if entry["kind"] == "listener":
             self.emit("main", "listener closed: no new connections are accepted", kind="phase", ts=c.ts)
+            self.flow("main", "listener", "close(listener)", kind="warn", ts=c.ts)
         elif entry["kind"] in ("log", "root", "notify-pipe", "signal-pipe"):
             self.emit("main", f"teardown: closed {entry['label']}", kind="phase", ts=c.ts)
 
@@ -544,6 +593,7 @@ class Model:
         self.conns.pop(conn["id"], None)
         self.closed_conns.appendleft(conn)
         self.emit("main", f"#{conn['id']} closed: {reason}", ref={"type": "conn", "id": conn["id"]}, ts=ts)
+        self.flow("main", "client", "close()", kind="close", cid=conn["id"], ts=ts, ref={"type": "conn", "id": conn["id"]})
 
     def main_read(self, c):
         fd, _ = c.fd(0)
@@ -554,14 +604,17 @@ class Model:
             auto = text == self.config.get("poll_text")
             if not auto:
                 self.emit("admin", f"read {c.ret} bytes from stdin: {text.strip()!r}", kind="admin", ts=c.ts)
+                self.flow("stdin", "main", f"read: {text.strip()}"[:60], kind="admin", ts=c.ts, ref={"type": "fd", "id": 0})
             return
         entry = self.fds.get(fd)
         if entry is None:
             return
         if entry["kind"] == "notify-pipe":
             self.worker_idle_if_done()
+            self.flow("notify", "main", "poll wakes: job done", group="notify-read", ts=c.ts, ref={"type": "fd", "id": fd})
         elif entry["kind"] == "signal-pipe":
             self.emit("main", f"drained {c.ret} byte(s) from the signal self-pipe", ref={"type": "fd", "fd": fd}, kind="signal", ts=c.ts)
+            self.flow("selfpipe", "main", "poll wakes: drain", kind="signal", ts=c.ts, ref={"type": "fd", "id": fd})
 
     def main_write(self, c):
         fd, _ = c.fd(0)
@@ -569,6 +622,7 @@ class Model:
         if entry is not None and entry["kind"] == "signal-pipe":
             self.emit("kernel", "signal handler wrote 1 byte to the self-pipe (the only thing it does)",
                       ref={"type": "fd", "fd": fd}, kind="signal", ts=c.ts)
+            self.flow("main", "selfpipe", "handler: write 1 byte", kind="signal", ts=c.ts, ref={"type": "fd", "id": fd})
 
     # ----------------------------------------------------------- worker thread
 
@@ -594,6 +648,8 @@ class Model:
         elif name == "write":
             fd, _ = c.fd(0)
             entry = self.fds.get(fd)
+            if entry is not None and entry["kind"] == "notify-pipe":
+                self.flow("worker", "notify", "write 1 byte", group="notify-write", ts=c.ts, ref={"type": "fd", "id": fd})
             if entry is not None and entry["kind"] == "log" and c.ret and c.ret > 0:
                 data, truncated = decode_string(c.args[1]) if len(c.args) > 1 else ("", True)
                 lines = data.count("\n")
@@ -605,6 +661,8 @@ class Model:
                 self.set_worker("log", f"appended {c.ret} B ({desc}) to access.log", c.ts)
                 self.emit("worker", f"log batch written: {c.ret} B ({desc}) with one write() on an O_APPEND descriptor",
                           ref={"type": "log"}, ts=c.ts)
+                self.flow("ring", "worker", f"take {desc}", ts=c.ts, ref={"type": "log"})
+                self.flow("worker", "logfile", f"write() {c.ret} B, O_APPEND", ts=c.ts, ref={"type": "log"})
         elif name == "close":
             fd, _ = c.fd(0)
             if self.chain is not None and self.chain.get("final_fd") == fd:
@@ -626,6 +684,12 @@ class Model:
         self.chain["steps"].append(step)
         path = "/" + "/".join(s["segment"] for s in self.chain["steps"])
         self.set_worker("open", f"openat {path}", c.ts)
+        short = "O_DIRECTORY|O_NOFOLLOW" if intermediate else "O_NOFOLLOW|O_NONBLOCK"
+        self.flow("worker", "disk", f'openat("{segment}", {short})'[:60], ts=c.ts)
+        if c.err:
+            self.flow("disk", "worker", f"{segment}: {c.err}", kind="bad", ts=c.ts)
+        elif not intermediate:
+            self.flow("disk", "worker", f"fd {c.ret}", kind="ok", ts=c.ts)
         if c.err:
             self.finish_chain(c.ts)
         elif not intermediate:
@@ -639,6 +703,9 @@ class Model:
         if m:
             self.chain["mode"] = m.group(1)
             self.chain["size"] = int(m.group(2))
+            regular = m.group(1).startswith("S_IFREG")
+            self.flow("disk", "worker", f"fstat: {m.group(1).split('|')[0]}" + ("" if regular else ", refuse"),
+                      kind="ok" if regular else "bad", ts=c.ts)
         if not self.chain.get("mode", "").startswith("S_IFREG"):
             return
         self.finish_chain(c.ts)
@@ -700,6 +767,8 @@ class Model:
         page = offset // PAGE
         self.worker["jobs"]["read"] += 1
         self.set_worker("read", f"pread page {page} of {deco or fd} ({length} B at offset {offset})", c.ts)
+        self.flow("main", "worker", "job: read page", group="readjob", ts=c.ts)
+        self.flow("worker", "disk", f"pread64 page {page}", group="pread", size=length, ts=c.ts)
         if owner is None:
             return
         cid, txn = owner
@@ -708,7 +777,13 @@ class Model:
         conn = self.conns.get(cid)
         if conn is not None and conn["active"] is txn:
             conn["state"] = "WAIT_PAGE"
-        self.cache_insert((txn["file_path"], page))
+        kind = self.cache_insert((txn["file_path"], page))
+        if kind == "evict":
+            self.flow("worker", "cache", f"MISS page {page}: evict LRU, fill", kind="warn", group="evict", size=length,
+                      ts=c.ts, ref={"type": "cache"})
+        else:
+            self.flow("worker", "cache", f"MISS page {page}: fill frame", kind="miss", group="fill", size=length,
+                      ts=c.ts, ref={"type": "cache"})
 
     # ------------------------------------------------------------ cache model
 
@@ -721,7 +796,7 @@ class Model:
         cache["misses"] += 1
         if key in cache["index"]:
             self.cache_touch(cache["index"][key])
-            return
+            return "refresh"
         frames = cache["frames"]
         try:
             frame = frames.index(None)
@@ -736,6 +811,7 @@ class Model:
         frames[frame] = {"key": key, "last": cache["tick"], "hits": 0}
         cache["index"][key] = frame
         self.flash(frame, kind)
+        return kind
 
     def cache_hit(self, key):
         cache = self.cache
@@ -771,6 +847,8 @@ class Model:
                                        "why": "execve replaces the forked copy with /bin/sh. Every descriptor marked close-on-exec (client sockets, the log, the listener, the pipes) disappears at this moment."})
                 self.emit("child", f"pid {child['pid']} exec /bin/sh -c {child['command']!r}",
                           ref={"type": "child", "pid": child["pid"]}, ts=c.ts)
+                self.flow("children", "children", f"execve sh -c {child['command']!r}"[:60], ts=c.ts,
+                          ref={"type": "child", "id": child["pid"]})
             return
         if name in ("clone", "clone3"):
             if c.ret and c.ret > 0:
@@ -795,6 +873,8 @@ class Model:
             child["exit"] = f"exit {e.code}" if e.code is not None else f"killed by {e.signal}"
             self.emit("child", f"pid {e.tid} {child['exit']}; until waitpid() collects it, it is a zombie",
                       ref={"type": "child", "pid": e.tid}, ts=e.ts)
+            self.flow("children", "kernel", f"pid {e.tid} {child['exit']}: zombie", kind="warn", ts=e.ts,
+                      ref={"type": "child", "id": e.tid})
         elif e.tid == self.main_pid:
             self.phase = "stopped"
 
@@ -807,6 +887,7 @@ class Model:
             detail = f" (child pid {pid.group(1)} changed state)" if pid else ""
         self.emit("kernel", f"{s.name} delivered to the main thread{detail}", ref={"type": "signal", "name": s.name},
                   kind="signal", ts=s.ts)
+        self.flow("kernel", "main", f"deliver {s.name}", kind="signal", ts=s.ts, ref={"type": "signal", "id": s.name})
 
     # ----------------------------------------------------- admin console text
 
@@ -836,6 +917,7 @@ class Model:
                 self.cache_clear()
                 self.emit("main", "cache flushed: every frame invalidated, epoch incremented so in-flight reads are not cached",
                           ref={"type": "cache"}, kind="phase")
+                self.flow("main", "cache", "flush: invalidate all, epoch+1", kind="warn", ref={"type": "cache"})
             elif line.startswith("[shutdown]") and "stopped accepting" in line:
                 self.phase = "draining"
                 self.emit("main", "shutdown started: " + line.split(":", 1)[1].strip(), kind="phase")
@@ -862,6 +944,8 @@ class Model:
 
     def snapshot(self, feed_after, console_after):
         with self.lock:
+            flows = [dict(f) for f in self.flows if f["seq"] > feed_after.get("flow", 0)][-600:]
+            self.flow_published = self.flow_seq
             cache = self.cache
             frames = [None if f is None else {"path": f["key"][0], "page": f["key"][1], "hits": f["hits"]}
                       for f in cache["frames"]]
@@ -890,6 +974,7 @@ class Model:
                 "stats": dict(self.stats),
                 "feed": [e for e in self.feed if e["seq"] > feed_after.get("feed", 0)][-200:],
                 "console": [l for l in self.console if l["seq"] > console_after][-200:],
+                "flows": flows,
             }
 
     # --------------------------------------------------------------- inspect

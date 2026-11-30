@@ -795,6 +795,219 @@ h3
     font-weight: 600;
 }
 
+/* ---------------------------------------------------------------- diagram */
+
+.dcontrols
+{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 8px;
+    font-size: 12px;
+}
+
+.dcontrols button.on
+{
+    border-color: var(--accent);
+    color: var(--accent);
+}
+
+.dlegend
+{
+    display: flex;
+    gap: 12px;
+    margin-left: auto;
+}
+
+.dlegend span::before
+{
+    content: "";
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    margin-right: 5px;
+    border-radius: 50%;
+    background: currentColor;
+}
+
+.k-info { color: var(--accent); }
+.k-ok { color: var(--ok); }
+.k-bad { color: var(--bad); }
+.k-miss { color: var(--violet); }
+.k-warn { color: var(--warn); }
+.k-signal, .k-admin { color: #e48ad8; }
+.k-close { color: var(--muted); }
+
+.diagram
+{
+    background: radial-gradient(circle at 50% 40%, #161b26, #0f1218 75%);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+}
+
+.dsvg
+{
+    display: block;
+    width: 100%;
+    height: auto;
+    font-family: var(--mono);
+}
+
+.dsvg .col-title
+{
+    fill: var(--muted);
+    font-size: 11px;
+}
+
+.dsvg .bus
+{
+    stroke: #2a3140;
+    stroke-width: 2;
+    stroke-dasharray: 3 4;
+}
+
+.dsvg .edge
+{
+    fill: none;
+    stroke: #343d50;
+    stroke-width: 1.6;
+    transition: stroke 0.3s;
+}
+
+.dsvg .edge.hot
+{
+    stroke: var(--accent);
+    stroke-width: 2.4;
+}
+
+.dsvg .arrowhead
+{
+    fill: #4a556c;
+}
+
+.dsvg .node,
+.dsvg .slot
+{
+    cursor: pointer;
+}
+
+.dsvg .node rect,
+.dsvg .slot rect
+{
+    fill: #1b212d;
+    stroke: #3a4458;
+    stroke-width: 1.4;
+}
+
+.dsvg .node:hover rect,
+.dsvg .slot:hover rect
+{
+    stroke: var(--accent);
+}
+
+.dsvg .node-main rect,
+.dsvg .node-worker rect
+{
+    fill: #1d2433;
+    stroke-width: 2;
+}
+
+.dsvg .node-main rect { stroke: #3d6a99; }
+.dsvg .node-worker rect { stroke: #6a4fa0; }
+.dsvg .node-worker[data-state="open"] rect,
+.dsvg .node-worker[data-state="read"] rect,
+.dsvg .node-worker[data-state="log"] rect { fill: #2a2340; }
+
+.dsvg .node.pulse rect
+{
+    animation: dpulse 0.45s ease-out;
+}
+
+@keyframes dpulse
+{
+    0% { stroke: #fff; stroke-width: 3; }
+    100% { stroke-width: 1.4; }
+}
+
+.dsvg .ntitle
+{
+    fill: var(--text);
+    font-size: 12.5px;
+    font-weight: 700;
+}
+
+.dsvg .nline
+{
+    fill: var(--muted);
+    font-size: 10.5px;
+}
+
+.dsvg .slot.ok rect { stroke: #2f7a55; }
+.dsvg .slot.bad rect { stroke: #a5473f; fill: #2a1c1e; }
+.dsvg .slot.closing { opacity: 0.4; transition: opacity 0.6s; }
+
+.dsvg .ringbg { fill: #0f1218; }
+.dsvg .ringfill { fill: var(--warn); transition: width 0.3s; }
+
+.dsvg .dcell
+{
+    fill: #252c3a;
+    stroke: none;
+}
+
+.dsvg .dcell.hit { fill: var(--ok) !important; }
+.dsvg .dcell.insert { fill: var(--violet) !important; }
+.dsvg .dcell.evict { fill: var(--bad) !important; }
+.dsvg .dcell.flush { fill: #fff !important; }
+
+.dsvg .particle circle
+{
+    fill: currentColor;
+    filter: drop-shadow(0 0 4px currentColor);
+}
+
+.dsvg .particle text
+{
+    fill: currentColor;
+    font-size: 11px;
+    font-weight: 600;
+    paint-order: stroke;
+    stroke: #0f1218;
+    stroke-width: 4px;
+    pointer-events: none;
+}
+
+.dsvg .particle
+{
+    pointer-events: none;
+}
+
+.dcaption
+{
+    min-height: 82px;
+    margin: 8px 0;
+    font-family: var(--mono);
+    font-size: 12.5px;
+}
+
+.dcaption .cap
+{
+    padding: 2px 0;
+    opacity: 0.55;
+}
+
+.dcaption .cap:first-child
+{
+    opacity: 1;
+    font-size: 14px;
+}
+
+.dcaption .cap b
+{
+    color: var(--text);
+}
+
 @media (max-width: 1300px)
 {
     main { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
