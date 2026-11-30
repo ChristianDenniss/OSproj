@@ -65,6 +65,7 @@ package: clean
 		--exclude 'access.log' \
 		--exclude '*.tar.gz' \
 		--exclude 'docs' \
+		--exclude 'viz' \
 		--exclude 'secret.txt' \
 		--exclude '*:Zone.Identifier' \
 		--exclude 'tests/__pycache__' \

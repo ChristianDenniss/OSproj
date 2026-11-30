@@ -2,3 +2,4 @@
 *.pdf binary
 *.png binary
 tests/** linguist-vendored
+viz/** linguist-vendored

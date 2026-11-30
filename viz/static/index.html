@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>webshell live view</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+    <div class="brand">webshell <span>live view</span></div>
+    <div class="stats" id="stats"></div>
+    <div class="header-actions">
+        <button id="process-btn" title="Process identity, privileges and signal setup">process</button>
+        <button id="pause-btn">pause</button>
+    </div>
+</header>
+
+<main>
+    <section class="panel span-2" id="conn-panel">
+        <h2>Connections <small>one card per accepted socket; the highlighted step is the state right now</small></h2>
+        <div id="conns" class="conns"></div>
+        <h3>Recently closed</h3>
+        <div id="closed" class="conns closed"></div>
+    </section>
+
+    <aside class="panel inspector" id="inspector">
+        <h2 id="insp-title">Inspector</h2>
+        <div id="insp-body" class="insp-body">
+            <p class="muted">Click anything: a connection, a poll entry, the worker, a cache frame, the log, a child process,
+            a file in the document root or an event in the feed. You will see its permissions and flags, how it got that
+            way (the real system calls), and why the server made each decision.</p>
+        </div>
+    </aside>
+
+    <section class="panel" id="loop-panel">
+        <h2>Event loop <small>main thread, one poll() per iteration</small></h2>
+        <div class="loop-meta" id="loop-meta"></div>
+        <div id="pollset" class="pollset"></div>
+    </section>
+
+    <section class="panel clickable" id="worker-panel">
+        <h2>I/O worker thread <small>blocking opens, page reads, log writes</small></h2>
+        <div id="worker"></div>
+    </section>
+
+    <section class="panel" id="cache-panel">
+        <h2>Page cache <small>4 KB frames, LRU</small></h2>
+        <div class="legend">
+            <span class="lg hit">hit</span><span class="lg insert">miss: loaded</span>
+            <span class="lg evict">evicted LRU</span><span class="lg flush">flushed</span>
+        </div>
+        <div id="cache-grid" class="cache-grid"></div>
+        <div id="cache-meta" class="meta"></div>
+    </section>
+
+    <section class="panel clickable" id="log-panel">
+        <h2>Access log ring <small>bounded buffer, flushed by the worker</small></h2>
+        <div id="log"></div>
+    </section>
+
+    <section class="panel" id="children-panel">
+        <h2>exec children <small>fork, setup, exec, reap</small></h2>
+        <div id="children"></div>
+    </section>
+
+    <section class="panel" id="try-panel">
+        <h2>Try it <small>the visualizer sends these to the server</small></h2>
+        <div class="try" id="try"></div>
+    </section>
+
+    <section class="panel" id="console-panel">
+        <h2>Admin console <small>the server's real stdin and stdout</small></h2>
+        <div id="console" class="console"></div>
+        <form id="console-form">
+            <input id="console-input" autocomplete="off" placeholder="status, cache stats, cache flush, exec <cmd>, shutdown">
+            <button>send</button>
+        </form>
+        <div class="quick" id="quick"></div>
+    </section>
+
+    <section class="panel span-2" id="root-panel">
+        <h2>Document root <small>every file, its permissions, and what the server will answer</small></h2>
+        <table id="docroot" class="docroot"></table>
+    </section>
+
+    <section class="panel span-3" id="feed-panel">
+        <h2>Live feed <small>newest first, reconstructed from system calls</small></h2>
+        <div class="filters" id="filters"></div>
+        <div id="feed" class="feed"></div>
+    </section>
+</main>
+
+<script src="/app.js"></script>
+</body>
+</html>
