@@ -38,7 +38,26 @@ void shell_printf(const char *fmt, ...)
 
 static void print_help(void)
 {
-    shell_printf("[admin] commands: status | cache stats | cache flush | exec <cmd> | shutdown | help\n");
+    shell_printf("[admin] commands: status | cache stats | cache flush | exec <cmd> | topics | shutdown | help\n");
+}
+
+static void print_topics(void)
+{
+    shell_printf("[topics] Live demo outline (same order as web UI checklist)\n");
+    shell_printf("[topics]  0. OS view: one POSIX process (one PID), two threads, shared-memory job rings, mutexes\n");
+    shell_printf("[topics]  1. HTTP/1.1 static GET and HEAD (status requests_served)\n");
+    shell_printf("[topics]  2. Page cache: 4 KiB pages/frames, LRU, cache stats / cache flush\n");
+    shell_printf("[topics]  3. Non-blocking I/O: EAGAIN on send, send_would_block (slow reader demo)\n");
+    shell_printf("[topics]  4. Bounded access-log ring (status log_pending / log_written)\n");
+    shell_printf("[topics]  5. Admin console while serving: status, topics, cache stats (poll loop keeps running)\n");
+    shell_printf("[topics]  6. exec children: POSIX exec, SIGCHLD, waitpid reap (avoid zombie processes)\n");
+    shell_printf("[topics]  7. Security: traversal, %% encoding, symlinks, FIFO (openat + O_NOFOLLOW)\n");
+    shell_printf("[topics]  8. Concurrency: many clients interleaved on one poll loop (not thread-per-client)\n");
+    shell_printf("[topics]  9. Graceful shutdown: SIGTERM/shutdown, DRAINING phase, reap children; forced SIGKILL if deadline\n");
+    shell_printf("[topics] 10. HTTPS (future only): TLS in front or a library later;\n");
+    shell_printf("[topics]     this submission stays plain HTTP on an unprivileged port.\n");
+    shell_printf("[topics] 11. Sanitizer build: make with ASan/UBSan (README)\n");
+    shell_printf("[topics] webshell live: make live then http://127.0.0.1:8090/ (viz/README.md)\n");
 }
 
 static void print_status(server_ctx_t *srv)
@@ -224,6 +243,10 @@ static void run_command(server_ctx_t *srv, char *line)
     else if (word_len == 4 && strncmp(start, "help", 4) == 0 && *rest == '\0')
     {
         print_help();
+    }
+    else if (word_len == 6 && strncmp(start, "topics", 6) == 0 && *rest == '\0')
+    {
+        print_topics();
     }
     else
     {

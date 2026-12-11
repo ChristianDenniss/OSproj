@@ -110,6 +110,14 @@ class AdminShellTests(ServerTestCase):
         self.server.expect(r"\[cache\] hits=")
         self.finish()
 
+    def test_topics_prints_demo_outline(self):
+        self.server.command("topics", r"\[topics\] Live demo outline")
+        self.server.expect(r"zombie processes")
+        self.server.expect(r"Graceful shutdown")
+        self.server.expect(r"HTTPS \(future only\)")
+        self.server.expect(r"plain HTTP")
+        self.finish()
+
     def test_invalid_input_does_not_break_server(self):
         self.server.command("bogus", r"unknown command: bogus")
         self.server.command("status now", r"unknown command: status now")

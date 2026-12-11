@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Baseline ApacheBench and keep-alive checks against a server on 127.0.0.1:8080.
+# Baseline ApacheBench and keep-alive checks against a server on 127.0.0.1:8088.
 # Usage: tests/baseline_ab.sh <server-binary>
 
 BIN="${1:?usage: $0 <server-binary>}"
-URL="http://127.0.0.1:8080"
+URL="http://127.0.0.1:8088"
 
 pkill -x "$(basename "$BIN")" 2>/dev/null
 sleep 0.5

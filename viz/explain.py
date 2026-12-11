@@ -10,7 +10,7 @@ FLAG_WHY = {
     "O_RDONLY": "Opened read-only. The server never modifies what it serves, so it asks for no more access than it needs.",
     "O_WRONLY": "Write-only: this end is only ever written to.",
     "O_RDWR": "Sockets are bidirectional: the server reads requests and writes responses on the same descriptor.",
-    "O_NONBLOCK": "Nonblocking: a read or write that cannot finish right now returns EAGAIN instead of putting the whole event loop to sleep. This is what lets one thread serve many clients.",
+    "O_NONBLOCK": "Nonblocking I/O: read/write returns EAGAIN when the kernel would block, so the connection stays blocked on I/O without freezing other clients on the poll loop (concurrency).",
     "O_CLOEXEC": "Close-on-exec: the descriptor is closed automatically when a diagnostic `exec` child replaces itself with /bin/sh, so children can never hold client sockets, the log, or the listener open.",
     "FD_CLOEXEC": "Close-on-exec, set after creation with fcntl(F_SETFD). Children started by `exec` do not inherit this descriptor.",
     "O_NOFOLLOW": "Refuses to follow a symbolic link at this path component (open fails with ELOOP). A symlink inside www/ could otherwise point anywhere on the disk, so the server answers 403 instead.",
@@ -25,11 +25,11 @@ FLAG_WHY = {
 }
 
 STATE_WHY = {
-    "READING_REQ": "Waiting for request bytes. The socket is in the poll set with POLLIN, so the loop only touches it when the kernel reports data (or a disconnect).",
-    "WAIT_FILE": "The request was parsed and handed to the I/O worker thread, which is opening the file. Poll interest is 0, so the loop ignores this socket until the worker writes a wakeup byte to the notify pipe.",
-    "SENDING_HEADERS": "The response header is queued. send() is nonblocking; anything the kernel cannot take right now is kept and the socket gets POLLOUT interest.",
-    "WAIT_PAGE": "The next 4 KB page was not in the page cache, so the worker is reading it with pread(). Poll interest is 0 until the page arrives.",
-    "SENDING_BODY": "A 4 KB page is being sent. If send() accepts only part of it (a partial write) or returns EAGAIN, the rest waits for POLLOUT.",
+    "READING_REQ": "Blocked waiting on network I/O: POLLIN until request bytes arrive or the client disconnects.",
+    "WAIT_FILE": "Blocked on disk work: main thread handed an open job to the worker thread; wakes on the notify pipe when ready.",
+    "SENDING_HEADERS": "Running/sending: nonblocking send() on headers; may wait (POLLOUT) if the kernel send buffer is full (EAGAIN).",
+    "WAIT_PAGE": "Blocked on a cache miss: worker thread pread() fills a 4 KiB page/frame.",
+    "SENDING_BODY": "Sending body pages; partial writes and EAGAIN mean the client is slow and the connection stays blocked on writable socket I/O.",
     "CLOSED": "The descriptor has been closed and its slot is free.",
 }
 
@@ -56,9 +56,9 @@ STATUS_WHY = {
 
 SIGNAL_WHY = {
     "SIGPIPE": "Ignored (SIG_IGN). Writing to a socket the client already closed must not terminate the server; send() uses MSG_NOSIGNAL too.",
-    "SIGINT": "Caught by a handler that only increments a counter and writes one byte to the signal self-pipe. The event loop sees the byte and begins a graceful shutdown.",
-    "SIGTERM": "Same as SIGINT: graceful drain-then-close shutdown via the self-pipe. A second signal skips the drain.",
-    "SIGCHLD": "Caught (SA_NOCLDSTOP) so the loop wakes when an `exec` child exits; it then reaps with waitpid(-1, WNOHANG) so no zombies remain.",
+    "SIGINT": "Termination request (like SIGTERM): handler only writes the self-pipe; main thread performs graceful shutdown (finish work, reap, exit).",
+    "SIGTERM": "POSIX termination request handled cooperatively: graceful shutdown via the self-pipe. A second signal can force the shutdown deadline (vs waiting forever).",
+    "SIGCHLD": "Child state changed: wake the loop and reap with waitpid(WNOHANG) so terminated exec children do not become zombie processes.",
     "SIGHUP": "Blocked in the worker thread.",
     "SIGQUIT": "Blocked in the worker thread.",
 }

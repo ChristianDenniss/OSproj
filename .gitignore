@@ -6,6 +6,9 @@ build/
 access.log
 *.tar.gz
 tests/__pycache__/
+viz/ui/node_modules/
+viz/ui/src/**/*.js
+viz/static/build/
 .local/
 *:Zone.Identifier
 cs3404_capstone_3729509/

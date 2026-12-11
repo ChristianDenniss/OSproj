@@ -4,11 +4,32 @@
 <meta charset="utf-8">
 <title>webshell</title>
 <link rel="stylesheet" href="/style.css">
+<style>
+.demo-banner {
+  margin: 0 0 1.25rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid #bbb;
+  border-radius: 0;
+  background: transparent;
+  color: #15803d;
+  font-size: 1rem;
+  line-height: 1.5;
+}
+.demo-banner strong { color: #166534; }
+.demo-banner a { color: #15803d; font-weight: 600; }
+.demo-banner code { background: #f4f4f4; padding: 2px 6px; border-radius: 0; }
+</style>
 </head>
 <body>
+<div class="demo-banner" role="note">
+  <strong>webshell</strong> HTTP server on <strong>port 8088</strong> (not the live UI). After
+  <code>make live</code>, open <strong>webshell live</strong> at
+  <a href="http://127.0.0.1:8090/" id="dash-link">http://127.0.0.1:8090/</a>
+  (port <strong>8090</strong>).
+</div>
 <h1>CS3404 Non-Blocking Server Running!</h1>
 <p>Served by webshell, a poll(2) HTTP/1.1 server with a 4 KB page cache.</p>
-<img src="/logo.png" alt="webshell logo" width="64" height="64">
+<img src="/logo.png" alt="UNB Saint John" class="site-logo" width="200" height="200">
 <pre id="info">Loading /data.json...</pre>
 <script src="/app.js"></script>
 </body>

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Smoke test for a server binary listening on 127.0.0.1:8080.
+# Smoke test for a server binary listening on 127.0.0.1:8088.
 # Usage: tests/baseline_smoke.sh <server-binary>
 # Run from the project root so the server finds ./www.
 
 BIN="${1:?usage: $0 <server-binary>}"
-URL="http://127.0.0.1:8080"
+URL="http://127.0.0.1:8088"
 
 "$BIN" > /tmp/smoke_server.out 2>&1 &
 PID=$!

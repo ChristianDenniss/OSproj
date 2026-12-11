@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
-"""Live visualizer for webshell.
+"""webshell live view: capstone demo UI.
 
-Runs the unmodified server under strace and shows, in a browser, what each
-thread, connection, cache frame, log batch and child process is doing, with
-the permissions, flags and reasons behind every decision.
+Runs webshell-release, serves the React dashboard on loopback, and mirrors
+admin console I/O. Demo traffic is driven from the browser.
 
-    python3 viz/run.py                  demo document root with edge-case files
-    python3 viz/run.py --root www       serve the real www/ instead
-    python3 viz/run.py -- -c 8 -q 16    extra arguments go to webshell
+    python3 viz/run.py
+    python3 viz/run.py --root www
+    python3 viz/run.py -- -c 8 -j 16
 
-Then open the printed URL. Ctrl+C shuts the server down gracefully.
-Requires strace (sudo apt install strace). Slows the server a lot; never benchmark with it.
+Open http://127.0.0.1:8090/ (build UI first: make viz-ui).
 """
 
 import argparse
@@ -31,17 +29,58 @@ VIZ_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT = os.path.dirname(VIZ_DIR)
 sys.path.insert(0, VIZ_DIR)
 
-from model import Model  # noqa: E402
-from tracer import TraceParser, strace_command  # noqa: E402
+from state import DashboardState  # noqa: E402
 
 POLL_TEXT = "status\ncache stats\n"
-STATIC = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
-          "/diagram.js": ("diagram.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
+STATIC_DIR = os.path.join(VIZ_DIR, "static")
+UI_BUILD = os.path.join(STATIC_DIR, "build")
+UI_MIME = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".ico": "image/x-icon",
+    ".png": "image/png",
+    ".woff2": "font/woff2",
+}
 BIG_SIZE = 8 * 1024 * 1024
 
 
+def ui_build_path(url_path):
+    if url_path.startswith("/api/"):
+        return None
+    if not os.path.isdir(UI_BUILD):
+        return None
+    rel = url_path.lstrip("/") or "index.html"
+    root = os.path.realpath(UI_BUILD)
+    full = os.path.realpath(os.path.join(UI_BUILD, rel))
+    if not full.startswith(root + os.sep) and full != root:
+        return None
+    if os.path.isfile(full):
+        return full
+    index = os.path.join(UI_BUILD, "index.html")
+    ext = os.path.splitext(rel)[1].lower()
+    if ext and ext not in (".html",) and ext in UI_MIME:
+        return None
+    if os.path.isfile(index):
+        return index
+    return None
+
+
+def send_ui_file(handler, path):
+    ext = os.path.splitext(path)[1].lower()
+    ctype = UI_MIME.get(ext, "application/octet-stream")
+    with open(path, "rb") as f:
+        body = f.read()
+    handler.send_response(200)
+    handler.send_header("Content-Type", ctype)
+    handler.send_header("Content-Length", str(len(body)))
+    handler.send_header("Cache-Control", "no-store")
+    handler.end_headers()
+    handler.wfile.write(body)
+
+
 def build_demo_root(tmp):
-    """A copy of www/ plus files that exercise every refusal path."""
     root = os.path.join(tmp, "www")
     shutil.copytree(os.path.join(PROJECT, "www"), root)
     os.makedirs(os.path.join(root, "sub"))
@@ -66,7 +105,7 @@ def option_value(args, flag, default):
         if arg == flag and i + 1 < len(args):
             return int(args[i + 1])
         if arg.startswith(flag) and len(arg) > len(flag):
-            return int(arg[len(flag):])
+            return int(arg[len(flag) :])
     return default
 
 
@@ -97,7 +136,51 @@ def raw_request(method, path, extra=""):
     return f"{method} {path} HTTP/1.1\r\nHost: localhost\r\n{extra}\r\n".encode()
 
 
-class Visualizer:
+def _port_taken(host: str, port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        try:
+            s.bind((host, port))
+        except OSError:
+            return True
+        return False
+
+
+def _require_free_ports(http_port: int, ui_port: int) -> None:
+    taken = []
+    if _port_taken("0.0.0.0", http_port):
+        taken.append(f"webshell HTTP {http_port}")
+    if _port_taken("127.0.0.1", ui_port):
+        taken.append(f"webshell live {ui_port}")
+    if not taken:
+        return
+    print("[live-view] port(s) already in use: " + ", ".join(taken), file=sys.stderr)
+    print("[live-view] stop the previous session:  make live-stop", file=sys.stderr)
+    print(
+        "[live-view] or pick other ports:  make live ARGS='--port 9088 --ui-port 9090'",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+
+def _wait_for_webshell(view: "LiveView", http_port: int, timeout_s: float = 4.0) -> None:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if view.server.poll() is not None:
+            print(
+                f"[live-view] webshell exited on startup (port {http_port} in use?). Try: make live-stop",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        if view.state.phase == "running":
+            return
+        time.sleep(0.05)
+    if view.server.poll() is not None:
+        print(f"[live-view] webshell failed to start. Try: make live-stop", file=sys.stderr)
+        sys.exit(1)
+    print("[live-view] warning: webshell has not printed 'listening' yet; continuing anyway", file=sys.stderr)
+
+
+class LiveView:
     def __init__(self, opts):
         self.opts = opts
         self.tmp = tempfile.mkdtemp(prefix="webshell-viz-")
@@ -107,23 +190,14 @@ class Visualizer:
         self.suppress_lock = threading.Lock()
         self.stopping = False
 
-    # ------------------------------------------------------------- startup
-
-    def find_strace(self):
-        strace = self.opts.strace or shutil.which("strace")
-        if not strace:
-            sys.exit("strace is not installed. Install it with:  sudo apt install strace")
-        return strace
-
     def find_binary(self):
         if self.opts.binary:
             return os.path.abspath(self.opts.binary)
-        print("[viz] building webshell-release (make release) ...")
+        print("[live-view] building webshell-release (make release) ...")
         subprocess.run(["make", "-s", "release"], cwd=PROJECT, check=True)
         return os.path.join(PROJECT, "webshell-release")
 
     def start(self):
-        strace = self.find_strace()
         binary = self.find_binary()
         if self.opts.root:
             root = os.path.abspath(self.opts.root)
@@ -131,34 +205,32 @@ class Visualizer:
             root = build_demo_root(self.tmp)
         log_path = os.path.join(self.tmp, "access.log")
         extra = self.opts.server_args
-        config = {"port": self.opts.port, "root_abs": root, "log_path": log_path, "binary": binary,
-                  "cache_frames": option_value(extra, "-c", 64), "log_capacity": option_value(extra, "-q", 256),
-                  "job_limit": option_value(extra, "-j", 32), "demo_root": not self.opts.root, "poll_text": POLL_TEXT}
-        self.model = Model(config)
-
-        fifo = os.path.join(self.tmp, "trace.fifo")
-        os.mkfifo(fifo)
-        threading.Thread(target=self.read_trace, args=(fifo,), daemon=True).start()
+        config = {
+            "port": self.opts.port,
+            "ui_port": self.opts.ui_port,
+            "root_abs": root,
+            "log_path": log_path,
+            "binary": binary,
+            "cache_frames": option_value(extra, "-c", 64),
+            "log_capacity": option_value(extra, "-q", 256),
+            "job_limit": option_value(extra, "-j", 32),
+            "demo_root": not self.opts.root,
+        }
+        self.state = DashboardState(config)
 
         argv = [binary, "-p", str(self.opts.port), "-r", root, "-l", log_path] + extra
-        # A separate session keeps the terminal's Ctrl+C away from strace and the server;
-        # the visualizer shuts the server down with the admin command instead.
-        self.server = subprocess.Popen(strace_command(strace, fifo, argv), cwd=self.tmp, stdin=subprocess.PIPE,
-                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0,
-                                       start_new_session=True)
+        self.server = subprocess.Popen(
+            argv,
+            cwd=self.tmp,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            bufsize=0,
+            start_new_session=True,
+        )
+        self.state.set_server_pid(self.server.pid)
         threading.Thread(target=self.read_stdout, daemon=True).start()
         threading.Thread(target=self.poll_status, daemon=True).start()
-
-    def read_trace(self, fifo):
-        parser = TraceParser()
-        with open(fifo, "r", errors="replace") as f:
-            for line in f:
-                try:
-                    record = parser.feed(line)
-                    if record is not None:
-                        self.model.handle(record)
-                except Exception as exc:  # noqa: BLE001 - one odd line must not stop the view
-                    print(f"[viz] could not interpret trace line ({exc}): {line[:160]!r}")
 
     def read_stdout(self):
         for raw in iter(self.server.stdout.readline, b""):
@@ -171,10 +243,11 @@ class Visualizer:
                 elif line.startswith("[cache] hits=") and self.suppress["cache"] > 0:
                     self.suppress["cache"] -= 1
                     echo = False
-            self.model.handle_stdout(line, echo)
+            self.state.handle_stdout(line, echo=echo)
             if echo:
                 print("[server] " + line)
-        self.model.console_line("server process exited", source="viz")
+        with self.state.lock:
+            self.state.console_line("server process exited", source="server")
 
     def send_stdin(self, text):
         with self.stdin_lock:
@@ -187,24 +260,33 @@ class Visualizer:
                 return False
 
     def poll_status(self):
-        while self.server.poll() is None and not self.stopping:
+        while self.server and self.server.poll() is None and not self.stopping:
             time.sleep(1.0)
-            if self.model.phase not in ("running", "draining"):
+            if self.state.phase not in ("running", "draining"):
                 continue
             with self.suppress_lock:
                 self.suppress["status"] += 2
                 self.suppress["cache"] += 1
             if not self.send_stdin(POLL_TEXT):
                 return
+            with self.state.lock:
+                self.state.drain_access_log()
 
-    # ---------------------------------------------------------- test traffic
+    def ui_activity(self, kind: str, text: str, detail: str | None = None):
+        with self.state.lock:
+            self.state.activity_line(kind, text, detail)
+
+    def ui_console(self, text):
+        with self.state.lock:
+            self.state.version += 1
+            self.state.console_line(text, source="ui")
 
     def run_request(self, kind):
         threading.Thread(target=self._run_request, args=(kind,), daemon=True).start()
 
     def _run_request(self, kind):
         port = self.opts.port
-        say = lambda text: self.model_console(text)  # noqa: E731
+        log = self.ui_activity
         try:
             if kind == "keepalive":
                 with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
@@ -213,13 +295,15 @@ class Visualizer:
                         s.sendall(raw_request("GET", path))
                         status, _ = read_response(s)
                         results.append(f"{path} {status}")
-                say("keep-alive, one connection: " + ", ".join(results))
+                        log("http", f"GET {path}", str(status))
+                log("system", "keep-alive on one TCP connection", ", ".join(results))
             elif kind == "pipeline":
                 with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
                     s.sendall(raw_request("GET", "/data.json") + raw_request("HEAD", "/logo.png"))
                     first, _ = read_response(s)
                     second, _ = read_response(s, head_only=True)
-                say(f"pipelined two requests in one send(): {first}, {second}")
+                log("http", "GET /data.json (pipelined)", first)
+                log("http", "HEAD /logo.png (pipelined)", second)
             elif kind == "burst":
                 statuses = []
                 lock = threading.Lock()
@@ -236,61 +320,50 @@ class Visualizer:
                     t.start()
                 for t in threads:
                     t.join()
-                say(f"burst of 20 parallel connections: {statuses.count(200)} x 200")
+                log("system", "burst ×20 GET /logo.png", f"{statuses.count(200)}×200")
             elif kind == "slow":
-                self.slow_reader(say)
+                self.slow_reader(log)
             elif kind == "idle":
                 s = socket.create_connection(("127.0.0.1", port), timeout=10)
-                say("opened an idle connection that sends nothing; the server times it out after 30 s")
+                log("system", "idle TCP connection (no HTTP bytes)", "30s server idle timeout")
                 time.sleep(35)
                 s.close()
             else:
                 method, path = kind.split(" ", 1)
                 with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
                     s.sendall(raw_request(method, path, "Connection: close\r\n"))
-                    status, body = read_response(s, head_only=(method == "HEAD"))
-                say(f"{method} {path} -> {status}")
+                    status, _ = read_response(s, head_only=(method == "HEAD"))
+                log("http", f"{method} {path}", str(status))
         except OSError as exc:
-            say(f"request '{kind}' failed: {exc}")
+            log("system", f"demo request failed: {kind}", str(exc))
 
-    def slow_reader(self, say):
-        path = "/big.bin"
+    def slow_reader(self, log):
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2048)
         s.settimeout(30)
         s.connect(("127.0.0.1", self.opts.port))
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2048)
-        s.sendall(raw_request("GET", path, "Connection: close\r\n"))
-        say("slow reader: tiny receive buffer, reading 256 B every 20 ms, so the server's sends fill up")
-        received = 0
+        s.sendall(raw_request("GET", "/big.bin", "Connection: close\r\n"))
+        log("http", "GET /big.bin", "slow reader")
+        log("system", "slow reader", "256 B every 20 ms → send_would_block")
         deadline = time.monotonic() + 4
         while time.monotonic() < deadline:
             chunk = s.recv(256)
             if not chunk:
                 break
-            received += len(chunk)
             time.sleep(0.02)
         while True:
             chunk = s.recv(65536)
             if not chunk:
                 break
-            received += len(chunk)
         s.close()
-        say(f"slow reader finished: {received} bytes including headers")
-
-    def model_console(self, text):
-        with self.model.lock:
-            self.model.version += 1
-            self.model.console_line(text, source="viz")
-
-    # --------------------------------------------------------------- shutdown
+        log("system", "slow reader finished", None)
 
     def stop(self):
         if self.stopping:
             return
         self.stopping = True
         if self.server and self.server.poll() is None:
-            print("[viz] sending 'shutdown' to the server ...")
+            print("[live-view] sending 'shutdown' to the server ...")
             self.send_stdin("shutdown\n")
             try:
                 self.server.wait(timeout=10)
@@ -303,7 +376,7 @@ class Visualizer:
         shutil.rmtree(self.tmp, ignore_errors=True)
 
 
-def make_handler(viz):
+def make_handler(view: LiveView):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
             pass
@@ -318,79 +391,106 @@ def make_handler(viz):
             self.wfile.write(body)
 
         def do_GET(self):
-            url = urlparse(self.path)
-            query = {k: v[0] for k, v in parse_qs(url.query).items()}
-            if url.path in STATIC:
-                name, ctype = STATIC[url.path]
-                with open(os.path.join(VIZ_DIR, "static", name), "rb") as f:
-                    body = f.read()
-                self.send_response(200)
-                self.send_header("Content-Type", ctype + "; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                self.wfile.write(body)
-            elif url.path == "/api/snapshot":
-                after = {"feed": int(query.get("feed", 0)), "flash": int(query.get("flash", 0)),
-                         "flow": int(query.get("flow", 0))}
-                self.send_json(viz.model.snapshot(after, int(query.get("console", 0))))
-            elif url.path == "/api/inspect":
-                self.send_json(viz.model.inspect(query.get("type"), query.get("key")))
-            elif url.path == "/api/docroot":
-                self.send_json(viz.model.doc_root_listing())
-            else:
-                self.send_json({"error": "not found"}, 404)
+            try:
+                url = urlparse(self.path)
+                query = {k: v[0] for k, v in parse_qs(url.query).items()}
+                if url.path == "/api/snapshot":
+                    self.send_json(
+                        view.state.snapshot(
+                            int(query.get("console", 0)),
+                            int(query.get("since", 0)),
+                        )
+                    )
+                elif url.path == "/api/inspect":
+                    self.send_json(view.state.inspect(query.get("type"), query.get("key")))
+                elif url.path == "/api/activity":
+                    after = int(query.get("after", 0))
+                    self.send_json(view.state.activity_since(after))
+                elif url.path == "/api/docroot":
+                    self.send_json(view.state.doc_root_listing())
+                elif url.path.startswith("/api/"):
+                    self.send_json({"error": "not found"}, 404)
+                else:
+                    built = ui_build_path(url.path)
+                    if built:
+                        send_ui_file(self, built)
+                    else:
+                        self.send_json({"error": "not found"}, 404)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            except Exception as exc:
+                try:
+                    self.send_json({"error": str(exc)}, 500)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
 
         def do_POST(self):
-            length = int(self.headers.get("Content-Length", 0))
-            payload = json.loads(self.rfile.read(length) or b"{}")
-            if self.path == "/api/command":
-                text = payload.get("text", "").strip()
-                if text:
-                    viz.model_console("> " + text)
-                    viz.send_stdin(text + "\n")
-                self.send_json({"ok": True})
-            elif self.path == "/api/request":
-                viz.run_request(payload.get("kind", "GET /"))
-                self.send_json({"ok": True})
-            else:
-                self.send_json({"error": "not found"}, 404)
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+                raw = self.rfile.read(length) if length else b"{}"
+                payload = json.loads(raw or b"{}")
+                if self.path == "/api/command":
+                    text = payload.get("text", "").strip()
+                    if text:
+                        view.ui_console("> " + text)
+                        view.send_stdin(text + "\n")
+                    self.send_json({"ok": True})
+                elif self.path == "/api/request":
+                    view.run_request(payload.get("kind", "GET /"))
+                    self.send_json({"ok": True})
+                else:
+                    self.send_json({"error": "not found"}, 404)
+            except json.JSONDecodeError:
+                self.send_json({"error": "invalid json"}, 400)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            except Exception as exc:
+                try:
+                    self.send_json({"error": str(exc)}, 500)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
 
     return Handler
 
 
 def main():
+    if not os.path.isdir(UI_BUILD):
+        sys.exit("UI not built. Run:  make viz-ui")
+
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--port", type=int, default=8080, help="port for webshell (default 8080)")
-    parser.add_argument("--ui-port", type=int, default=8090, help="port for the visualizer page (default 8090)")
-    parser.add_argument("--root", help="document root to serve (default: a demo copy of www/ with edge-case files)")
-    parser.add_argument("--binary", help="webshell binary to run (default: build webshell-release)")
-    parser.add_argument("--strace", help="path to strace (default: from PATH)")
-    parser.add_argument("server_args", nargs="*", help="extra webshell options after --, e.g. -- -c 8 -q 16")
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=8088,
+        help="port for webshell (default 8088; 8080 is often taken by EDB Postgres on Windows)",
+    )
+    parser.add_argument("--ui-port", type=int, default=8090, help="port for the dashboard (default 8090)")
+    parser.add_argument("--root", help="document root (default: demo tree with edge cases)")
+    parser.add_argument("--binary", help="webshell binary (default: build webshell-release)")
+    parser.add_argument("server_args", nargs="*", help="extra webshell flags after --")
     opts = parser.parse_args()
 
     def interrupt(signo, frame):
         raise KeyboardInterrupt
 
     signal.signal(signal.SIGTERM, interrupt)
-    viz = Visualizer(opts)
-    viz.start()
-    ui = ThreadingHTTPServer(("127.0.0.1", opts.ui_port), make_handler(viz))
+    _require_free_ports(opts.port, opts.ui_port)
+    view = LiveView(opts)
+    view.start()
+    _wait_for_webshell(view, opts.port)
+    ui = ThreadingHTTPServer(("127.0.0.1", opts.ui_port), make_handler(view))
     threading.Thread(target=ui.serve_forever, daemon=True).start()
-    print(f"[viz] webshell is serving http://localhost:{opts.port}/ under strace")
-    print(f"[viz] open the live view at  http://localhost:{opts.ui_port}/   (Ctrl+C to stop)")
+    print(f"[live-view] webshell HTTP:  http://127.0.0.1:{opts.port}/")
+    print(f"[live-view] webshell live:  http://127.0.0.1:{opts.ui_port}/")
+    print("[live-view] Ctrl+C to stop")
 
-    announced = False
     try:
-        while True:
+        while view.server.poll() is None:
             time.sleep(0.5)
-            if viz.server.poll() is not None and not announced:
-                print("[viz] webshell exited; the page keeps showing the final state. Ctrl+C to quit.")
-                announced = True
     except KeyboardInterrupt:
         pass
     finally:
-        viz.stop()
+        view.stop()
         ui.shutdown()
 
 

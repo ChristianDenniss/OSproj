@@ -16,7 +16,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define DEFAULT_PORT 8080
+#define DEFAULT_PORT 8088
 #define DEFAULT_DOC_ROOT "./www"
 #define DEFAULT_LOG_PATH "access.log"
 
@@ -25,8 +25,8 @@ static server_ctx_t server;
 
 /*
  * Signal handlers only record the event and write one byte to a self-pipe
- * that the event loop polls; every real action happens in the loop. Both
- * operations are async-signal-safe.
+ * the main thread polls; graceful shutdown runs in the loop (not in the handler).
+ * Both operations are async-signal-safe.
  */
 static volatile sig_atomic_t stop_signals = 0;
 static int signal_pipe[2] = {-1, -1};

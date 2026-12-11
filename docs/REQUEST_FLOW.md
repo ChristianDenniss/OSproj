@@ -359,8 +359,8 @@ No malloc, no cleanup inside the handler,.
 make
 ./webshell                      # admin on this terminal
 # elsewhere:
-curl -i http://127.0.0.1:8080/          # default unprivileged port
-curl -i --path-as-is http://127.0.0.1:8080/../secret.txt
+curl -i http://127.0.0.1:8088/          # default unprivileged port
+curl -i --path-as-is http://127.0.0.1:8088/../secret.txt
 make test                       # 61 automated tests
 make demo-slow                  # forces send_would_block (8388608 B / 8 MiB)
 bash tests/load_check.sh ./webshell 10000 50   # 10k reqs, concurrency 50

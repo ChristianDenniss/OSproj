@@ -1,120 +1,51 @@
 # CS 3404 Capstone: webshell
 
-Christian Dennis (3729509)
-University of New Brunswick Saint John, Fall 2026
-Track B (webshell)
+Christian Dennis · 3729509 · UNB Saint John · Fall 2026 · Track B
 
-## Purpose
+## Quick start
 
-`webshell` is an unprivileged HTTP/1.1 static file server in strict C11. It
-extends Lab 07 with a single-threaded `poll(2)` event loop (one thread owns
-the sockets; a second worker thread handles disk), a fixed 4 KiB page cache
-(4096-byte / 4 KiB frames), a local admin console, a bounded access-log ring, and
-graceful shutdown. Correctness under AddressSanitizer and
-UndefinedBehaviorSanitizer is required; production features are not.
+```bash
+make live
+# if ports are busy from an old session:  make live-stop && make live
+```
 
-## Architecture
-
-| Module | Responsibility |
+| URL | What |
 | --- | --- |
-| `main.c` | CLI, signal self-pipe, lifecycle |
-| `http_server.c` | Listener/clients, poll loop, response driving |
-| `http.c` | Parser, path decoding, `openat` walk, MIME, headers |
-| `cache.c` | Page-aligned 4096-byte (4 KiB) frames, LRU, hit/miss |
-| `io_worker.c` | Worker thread; open/read/log jobs on bounded rings |
-| `logger.c` | Bounded access-log ring and formatting |
-| `shell.c` | STDIN admin commands and async diagnostic children |
+| http://127.0.0.1:8090/ | **webshell live** (`viz/`: checklist, metrics, admin mirror, demo traffic) |
+| http://127.0.0.1:8088/ | **webshell** HTTP docroot |
 
-Only the event-loop thread owns sockets, `client_conn_t` state, cache metadata,
-and counters. The worker never touches live sockets. Children are process
-groups reaped with non-blocking `waitpid`.
+The UI talks to the live process (admin I/O + synthetic HTTP). Not strace, not a mock.  
+`topics` in admin matches the web checklist (0-11). More: **`viz/README.md`**.
 
-Connection states:
-
-```
-READING_REQ -> WAIT_FILE -> SENDING_HEADERS -> (WAIT_PAGE <-> SENDING_BODY) -> READING_REQ
+```bash
+make live ARGS='--port 9080 --ui-port 8091'   # if 8088/8090 are busy
 ```
 
-Cache hits skip waits; HEAD skips body stages. Each client carries a generation
-so stale worker completions cannot mutate a reused slot. `POLLOUT` is armed only
-when bytes are pending. Partial sends keep `hdr_sent` / `stage_sent`; each
-`EAGAIN` increments `send_would_block`. Cache keys use device, inode, size, and
-mtime (including nanoseconds where available); the design assumes static files
-and does not claim a snapshot under concurrent mutation. Responses copy pages
-into a per-client staging buffer so eviction or `cache flush` cannot corrupt an
-in-flight send.
+## Contents
 
-Server lifecycle: `RUNNING -> DRAINING -> EXIT`. Shutdown closes the listener
-and idle clients, finishes active responses with `Connection: close` (or aborts
-at the drain deadline), flushes logs, SIGTERM/SIGKILL children, joins the
-worker, and frees heap resources.
+- **`webshell`**: C11 server, ASan/UBSan build; **`webshell-release`** for demo/package.
+- **`viz/`**: React UI + `run.py`; prebuilt in **`viz/static/build/`** (Node only if rebuilding).
 
-## Signals and invariants
+## Server (summary)
 
-SIGINT/SIGTERM only bump a `sig_atomic_t` and write a self-pipe byte; cleanup
-never runs in a handler. SIGPIPE is ignored; sends use `MSG_NOSIGNAL`.
+One process, two threads: main thread `poll(2)` + HTTP; worker `openat`/`pread` + log on mutex-backed job rings. Non-blocking sockets (`EAGAIN`, `send_would_block`). 4 KiB page cache (LRU). `openat` + `O_NOFOLLOW` under docroot FD. Admin on stdin while serving. Graceful shutdown (`shutdown` / SIGTERM, reap exec children, join worker); deadline aborts stragglers. SIGCHLD + `waitpid(WNOHANG)` to avoid zombies.
 
-Held invariants: non-blocking sockets with one owner; close-on-exec FDs; path
-walks with `openat(..., O_NOFOLLOW)` under a held document-root FD (symlinks and
-special files rejected); page-aligned cache frames; log-ring capacity never
-exceeded; bounded reaped children; clean ASan/UBSan exit.
+Sources: `main.c`, `http_server.c`, `http.c`, `cache.c`, `io_worker.c`, `logger.c`, `shell.c`.
 
-## Build and admin
+## Makefile
 
 ```
-make              # ./webshell (-fsanitize=address,undefined)
-make release      # ./webshell-release (-O2, no sanitizers)
-make test         # cache unit test + Python suite
-make demo-slow    # prove send_would_block under a slow reader
-make package      # build cs3404_capstone_3729509.tar.gz
-./webshell [-p port] [-r docroot] [-l access.log] [-c frames] [-j jobs] [-L logcap]
+make          # ./webshell (sanitizers)
+make release  # webshell-release
+make test     # cache_test + 62 Python tests
+make demo-slow
+make ui       # dashboard bundle (Node 18+)
+make live     # ui + viz/run.py
+make package  # cs3404_capstone_3729509.tar.gz
 ```
 
-Defaults: port 8080 (unprivileged), `./www`, 64 frames (64 × 4096 bytes =
-256 KiB of cached payload). Admin commands: `status`,
-`cache stats`, `cache flush`, `exec <cmd>`, `shutdown`, `help`.
+Default: `-p 8088 -r ./www -c 64` frames (8088 avoids common Windows Postgres on 8080). Admin: `status`, `cache stats`, `cache flush`, `exec`, `topics`, `shutdown`, `help`.
 
-## Verification (Ubuntu WSL2)
+## Out of scope
 
-```
-$ make clean && make
-# zero warnings under -std=c11 -Wall -Wextra -Werror -pedantic -g
-# -fsanitize=address,undefined -pthread
-
-$ make test
-cache_test: all checks passed
-Ran 61 tests in 19.638s
-OK
-```
-
-Suite coverage: fragmented and pipelined HTTP, MIME, HEAD, traversal (direct,
-encoded, symlink), FIFO rejection, LRU under a 2-frame cache, worker saturation,
-admin under load, async `exec`, `/proc` FD hygiene, log wraparound, drain vs
-deadline abort.
-
-Partial-write evidence (`make demo-slow`; 8388608-byte / 8 MiB body, tiny
-client receive buffer):
-
-```
-[demo] before: send_would_block=0
-[demo] mid-transfer (262144 B / 256 KiB): send_would_block=1
-[demo] after: send_would_block=1 received=8388608/8388608 (8 MiB / 8 MiB)
-[demo] OK: non-blocking send returned EAGAIN under a slow reader
-```
-
-Concurrent load under the sanitizer build (no throughput target claimed;
-10000 requests at concurrency 50):
-
-```
-$ ab -n 10000 -c 50 http://127.0.0.1:18080/index.html
-Complete requests:      10000
-Failed requests:        0
-
-$ ab -k -n 10000 -c 50 http://127.0.0.1:18080/index.html
-Complete requests:      10000
-Failed requests:        0
-Keep-Alive requests:    10000
-
-[webshell] Stopped. requests=20000 ... log_written=20000 log_lost=0
-# sanitizer stderr empty; process exit 0
-```
+Plain HTTP only. HTTPS future implementation story/idea is in the dashboard Architecture tab (proxy or TLS library later).
