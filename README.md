@@ -6,7 +6,6 @@ Christian Dennis · 3729509 · UNB Saint John · Fall 2026 · Track B
 
 ```bash
 make live
-# if ports are busy from an old session:  make live-stop && make live
 ```
 
 | URL | What |
@@ -18,7 +17,8 @@ The UI talks to the live process (admin I/O + synthetic HTTP). Not strace, not a
 `topics` in admin matches the web checklist (0-11). More: **`viz/README.md`**.
 
 ```bash
-make live ARGS='--port 9080 --ui-port 8091'   # if 8088/8090 are busy
+make live-stop   # kill stale run on 8088/8090
+make live ARGS='--port 9080 --ui-port 8091'
 ```
 
 ## Contents
@@ -44,7 +44,7 @@ make live     # ui + viz/run.py
 make package  # cs3404_capstone_3729509.tar.gz
 ```
 
-Default: `-p 8088 -r ./www -c 64` frames (8088 avoids common Windows Postgres on 8080). Admin: `status`, `cache stats`, `cache flush`, `exec`, `topics`, `shutdown`, `help`.
+Default webshell: `-p 8088 -r ./www -c 64`. Admin: `status`, `cache stats`, `cache flush`, `exec`, `topics`, `shutdown`, `help`.
 
 ## Out of scope
 

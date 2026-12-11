@@ -1,14 +1,4 @@
-# CS 3404 Capstone: webshell
-# Student: Christian Dennis (3729509)
-#
-#   make            build ./webshell with the required strict flags and sanitizers
-#   make release    build ./webshell-release (-O2, no sanitizers) for benchmarking
-#   make test       build, then run the automated test suite
-#   make demo-slow  prove send_would_block under a slow reader
-#   make ui / viz-ui  build live-view React bundle (viz/static/build)
-#   make live / live-view   ui build + python3 viz/run.py  (one command; pass ARGS=…)
-#   make package      release + viz-ui + cs3404_capstone_3729509.tar.gz for D2L
-#   make clean      remove build output
+# CS 3404 capstone — Christian Dennis, 3729509
 
 CC       := gcc
 CFLAGS   := -std=c11 -Wall -Wextra -Werror -pedantic -g -fsanitize=address,undefined -pthread
@@ -21,6 +11,8 @@ PACKAGE_NAME := cs3404_capstone_3729509
 SRCS         := $(wildcard src/*.c)
 OBJS         := $(SRCS:src/%.c=build/debug/%.o)
 RELEASE_OBJS := $(SRCS:src/%.c=build/release/%.o)
+
+NODE_BIN ?= $(HOME)/.local/node-v22.12.0-linux-x64/bin
 
 .PHONY: all release test demo-slow ui viz-ui live live-view live-stop package clean
 
@@ -53,13 +45,15 @@ test: webshell build/debug/cache_test
 demo-slow: webshell
 	python3 tests/slow_client_demo.py
 
-NODE_BIN ?= $(HOME)/.local/node-v22.12.0-linux-x64/bin
-
 ui viz-ui:
-	PATH="$(NODE_BIN):$$PATH" bash -c 'command -v node >/dev/null || { echo "Install Node 18+ in PATH, or extract node to $(NODE_BIN)"; exit 1; }; cd viz/ui && npm install && npm run build'
+	PATH="$(NODE_BIN):$$PATH" bash -c 'cd viz/ui && npm install && npm run build'
 
 live live-view: viz-ui
 	python3 viz/run.py $(ARGS)
+
+live-stop:
+	-pkill -f '[v]iz/run.py' 2>/dev/null
+	-fuser -k 8088/tcp 8090/tcp 2>/dev/null
 
 package: clean release viz-ui
 	rm -rf /tmp/$(PACKAGE_NAME) $(PACKAGE_NAME).tar.gz
@@ -81,7 +75,6 @@ package: clean release viz-ui
 		./ /tmp/$(PACKAGE_NAME)/
 	tar -C /tmp -czf $(PACKAGE_NAME).tar.gz $(PACKAGE_NAME)
 	@ls -lh $(PACKAGE_NAME).tar.gz
-	@echo "Upload $(PACKAGE_NAME).tar.gz to D2L (includes webshell-release, viz/, and prebuilt UI)."
 
 clean:
 	rm -rf build webshell webshell-release

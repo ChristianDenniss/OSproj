@@ -1,15 +1,5 @@
 #!/usr/bin/env python3
-"""webshell live view: capstone demo UI.
-
-Runs webshell-release, serves the React dashboard on loopback, and mirrors
-admin console I/O. Demo traffic is driven from the browser.
-
-    python3 viz/run.py
-    python3 viz/run.py --root www
-    python3 viz/run.py -- -c 8 -j 16
-
-Open http://127.0.0.1:8090/ (build UI first: make viz-ui).
-"""
+"""Start webshell-release and serve webshell live (viz/static/build + /api)."""
 
 import argparse
 import json
@@ -153,12 +143,7 @@ def _require_free_ports(http_port: int, ui_port: int) -> None:
         taken.append(f"webshell live {ui_port}")
     if not taken:
         return
-    print("[live-view] port(s) already in use: " + ", ".join(taken), file=sys.stderr)
-    print("[live-view] stop the previous session:  make live-stop", file=sys.stderr)
-    print(
-        "[live-view] or pick other ports:  make live ARGS='--port 9088 --ui-port 9090'",
-        file=sys.stderr,
-    )
+    print(f"[live-view] port in use ({', '.join(taken)}). try: make live-stop", file=sys.stderr)
     sys.exit(1)
 
 
@@ -166,18 +151,14 @@ def _wait_for_webshell(view: "LiveView", http_port: int, timeout_s: float = 4.0)
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         if view.server.poll() is not None:
-            print(
-                f"[live-view] webshell exited on startup (port {http_port} in use?). Try: make live-stop",
-                file=sys.stderr,
-            )
+            print(f"[live-view] webshell died on startup (port {http_port}?)", file=sys.stderr)
             sys.exit(1)
         if view.state.phase == "running":
             return
         time.sleep(0.05)
     if view.server.poll() is not None:
-        print(f"[live-view] webshell failed to start. Try: make live-stop", file=sys.stderr)
+        print("[live-view] webshell failed to start", file=sys.stderr)
         sys.exit(1)
-    print("[live-view] warning: webshell has not printed 'listening' yet; continuing anyway", file=sys.stderr)
 
 
 class LiveView:
@@ -458,13 +439,8 @@ def main():
         sys.exit("UI not built. Run:  make viz-ui")
 
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument(
-        "--port",
-        type=int,
-        default=8088,
-        help="port for webshell (default 8088; 8080 is often taken by EDB Postgres on Windows)",
-    )
-    parser.add_argument("--ui-port", type=int, default=8090, help="port for the dashboard (default 8090)")
+    parser.add_argument("--port", type=int, default=8088, help="webshell HTTP port")
+    parser.add_argument("--ui-port", type=int, default=8090, help="webshell live UI port")
     parser.add_argument("--root", help="document root (default: demo tree with edge cases)")
     parser.add_argument("--binary", help="webshell binary (default: build webshell-release)")
     parser.add_argument("server_args", nargs="*", help="extra webshell flags after --")

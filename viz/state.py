@@ -1,4 +1,4 @@
-"""Live dashboard state from webshell admin output (no strace / syscall modeling)."""
+"""Parse admin stdout into metrics + console/activity feeds."""
 
 from __future__ import annotations
 
