@@ -14,10 +14,9 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true,
     "noUncheckedSideEffectImports": true,
-    "baseUrl": ".",
     "paths": {
-      "@/*": ["src/*"],
-      "@troj/*": ["src/troj/*"]
+      "@/*": ["./src/*"],
+      "@troj/*": ["./src/troj/*"]
     }
   },
   "include": ["src"]
