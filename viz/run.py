@@ -99,6 +99,21 @@ def option_value(args, flag, default):
     return default
 
 
+_HTTP_REASON = {
+    200: "OK",
+    400: "Bad Request",
+    403: "Forbidden",
+    404: "Not Found",
+    405: "Method Not Allowed",
+    413: "Content Too Large",
+    414: "URI Too Long",
+    431: "Request Header Fields Too Large",
+    501: "Not Implemented",
+    503: "Service Unavailable",
+    505: "HTTP Version Not Supported",
+}
+
+
 def read_response(sock, head_only=False):
     data = b""
     while b"\r\n\r\n" not in data:
@@ -111,15 +126,37 @@ def read_response(sock, head_only=False):
     length = 0
     for line in head.split(b"\r\n")[1:]:
         if line.lower().startswith(b"content-length:"):
-            length = int(line.split(b":", 1)[1])
+            length = int(line.split(b":", 1)[1].strip())
     if head_only:
         return status, body
-    while len(body) < length:
-        chunk = sock.recv(65536)
-        if not chunk:
-            break
-        body += chunk
-    return status, body[length:]
+    if length > 0:
+        while len(body) < length:
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            body += chunk
+        body = body[:length]
+    else:
+        while True:
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            body += chunk
+    return status, body
+
+
+def _http_response_detail(status: int, body: bytes) -> str:
+    phrase = _HTTP_REASON.get(status, "")
+    label = f"{status} {phrase}".strip()
+    if not body:
+        return label
+    text = body.decode("utf-8", "replace").replace("\r", " ").replace("\n", " ").strip()
+    if len(text) > 56:
+        text = text[:53] + "..."
+    nbytes = len(body)
+    if text:
+        return f"{label}, {nbytes} B — {text}"
+    return f"{label}, {nbytes} B"
 
 
 def raw_request(method, path, extra=""):
@@ -274,17 +311,17 @@ class LiveView:
                     results = []
                     for path in ("/index.html", "/style.css", "/app.js"):
                         s.sendall(raw_request("GET", path))
-                        status, _ = read_response(s)
+                        status, body = read_response(s)
                         results.append(f"{path} {status}")
-                        log("http", f"GET {path}", str(status))
+                        log("http", f"GET {path}", _http_response_detail(status, body or b""))
                 log("system", "keep-alive on one TCP connection", ", ".join(results))
             elif kind == "pipeline":
                 with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
                     s.sendall(raw_request("GET", "/data.json") + raw_request("HEAD", "/logo.png"))
-                    first, _ = read_response(s)
-                    second, _ = read_response(s, head_only=True)
-                log("http", "GET /data.json (pipelined)", first)
-                log("http", "HEAD /logo.png (pipelined)", second)
+                    first_st, first_body = read_response(s)
+                    second_st, _ = read_response(s, head_only=True)
+                log("http", "GET /data.json (pipelined)", _http_response_detail(first_st, first_body or b""))
+                log("http", "HEAD /logo.png (pipelined)", str(second_st))
             elif kind == "burst":
                 statuses = []
                 lock = threading.Lock()
@@ -313,8 +350,13 @@ class LiveView:
                 method, path = kind.split(" ", 1)
                 with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
                     s.sendall(raw_request(method, path, "Connection: close\r\n"))
-                    status, _ = read_response(s, head_only=(method == "HEAD"))
-                log("http", f"{method} {path}", str(status))
+                    status, body = read_response(s, head_only=(method == "HEAD"))
+                if status is None:
+                    log("http", f"{method} {path}", "no response")
+                elif method == "HEAD":
+                    log("http", f"{method} {path}", _http_response_detail(status, b""))
+                else:
+                    log("http", f"{method} {path}", _http_response_detail(status, body or b""))
         except OSError as exc:
             log("system", f"demo request failed: {kind}", str(exc))
 

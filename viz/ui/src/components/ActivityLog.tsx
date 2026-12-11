@@ -52,9 +52,19 @@ export default function ActivityLog({ lines, live }: { lines: ActivityLine[]; li
                         >
                             {KIND_LABEL[line.kind]}
                         </span>
-                        <span className={`min-w-0 break-all ${KIND_CLASS[line.kind]}`}>{line.text}</span>
+                        <span className={`min-w-0 break-all ${KIND_CLASS[line.kind]}`}>
+                            {line.kind === "http" ? "→ " : ""}
+                            {line.text}
+                        </span>
                         {line.detail ? (
-                            <span className="text-content-muted shrink-0">→ {line.detail}</span>
+                            <span
+                                className={`shrink-0 min-w-0 break-all ${
+                                    line.kind === "http" ? "text-content" : "text-content-muted"
+                                }`}
+                            >
+                                {line.kind === "http" ? "← " : "→ "}
+                                {line.detail}
+                            </span>
                         ) : null}
                     </div>
                 ))}
