@@ -155,8 +155,8 @@ def _http_response_detail(status: int, body: bytes) -> str:
         text = text[:53] + "..."
     nbytes = len(body)
     if text:
-        return f"{label}, {nbytes} B — {text}"
-    return f"{label}, {nbytes} B"
+        return f"{label}, {nbytes} Bytes — {text}"
+    return f"{label}, {nbytes} Bytes"
 
 
 def raw_request(method, path, extra=""):
@@ -180,7 +180,7 @@ def _require_free_ports(http_port: int, ui_port: int) -> None:
         taken.append(f"webshell live {ui_port}")
     if not taken:
         return
-    print(f"[live-view] port in use ({', '.join(taken)}). try: make live-stop", file=sys.stderr)
+    print(f"[live-view] port in use ({', '.join(taken)}). try: make stop", file=sys.stderr)
     sys.exit(1)
 
 

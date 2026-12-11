@@ -17,7 +17,7 @@ The UI talks to the live process (admin I/O + synthetic HTTP). Not strace, not a
 `topics` in admin matches the web checklist (0-11). More: **`viz/README.md`**.
 
 ```bash
-make live-stop   # kill stale run on 8088/8090
+make stop        # kill stale run on 8088/8090
 make live ARGS='--port 9080 --ui-port 8091'
 ```
 

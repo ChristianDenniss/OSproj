@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import Button from "@troj/components/buttons/Button";
 import { postCommand } from "@/api/client";
-import { QUICK } from "@/data/demo";
+import { QUICK, QUICK_TIPS } from "@/data/demo";
 import { useDashboard } from "@/context/DashboardContext";
 
 type ConsoleLine = { seq: number; text: string; source?: string };
@@ -75,7 +75,15 @@ export function QuickCommands() {
     return (
         <div className="flex flex-wrap gap-2 mt-4">
             {QUICK.map((q) => (
-                <Button key={q} size="xs" variant="secondary" disabled={offline} onClick={() => void postCommand(q)}>
+                <Button
+                    key={q}
+                    type="button"
+                    size="xs"
+                    variant="secondary"
+                    disabled={offline}
+                    title={QUICK_TIPS[q]}
+                    onClick={() => void postCommand(q)}
+                >
                     {q}
                 </Button>
             ))}

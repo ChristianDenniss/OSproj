@@ -15,7 +15,7 @@ export default function ConsolePage() {
             />
             <Panel
                 title="Server log + input"
-                hint="Sent commands appear as &gt; lines in the log; quick buttons below send the same strings to stdin."
+                hint="Quick buttons send that exact line to stdin; hover a button for what it does."
             >
                 <ConsoleTerminal lines={snap.console} />
                 <QuickCommands />

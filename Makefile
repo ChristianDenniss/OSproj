@@ -14,7 +14,7 @@ RELEASE_OBJS := $(SRCS:src/%.c=build/release/%.o)
 
 NODE_BIN ?= $(HOME)/.local/node-v22.12.0-linux-x64/bin
 
-.PHONY: all release test demo-slow ui viz-ui live live-view live-stop package clean
+.PHONY: all release test demo-slow ui viz-ui live live-view stop package clean
 
 all: webshell
 
@@ -51,7 +51,7 @@ ui viz-ui:
 live live-view: viz-ui
 	python3 viz/run.py $(ARGS)
 
-live-stop:
+stop:
 	-pkill -f '[v]iz/run.py' 2>/dev/null
 	-fuser -k 8088/tcp 8090/tcp 2>/dev/null
 

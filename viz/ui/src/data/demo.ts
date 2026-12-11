@@ -28,6 +28,23 @@ export const QUICK = [
     "shutdown",
 ] as const;
 
+/** Hover text on Admin console quick buttons (exact stdin line sent on click). */
+export const QUICK_TIPS: Record<(typeof QUICK)[number], string> = {
+    topics: "Sends: topics — prints the 0–11 presentation outline to stdout (same order as the live demo checklist).",
+    status:
+        "Sends: status — two [status] lines: uptime, active_clients, requests_served, bytes_sent; then state (running/draining), io_jobs, log ring pending/written, exec children, send_would_block.",
+    "cache stats":
+        "Sends: cache stats — [cache] hits, misses, hit_ratio, frames_used/capacity, evictions, epoch, frame_size.",
+    "cache flush": "Sends: cache flush — drops all cached pages and bumps cache epoch (next reads miss).",
+    "exec sleep 5":
+        "Sends: exec sleep 5 — forks a child running sleep 5; server keeps accepting (SIGCHLD + waitpid WNOHANG reaps it).",
+    "exec ls -l /proc/self/fd":
+        "Sends: exec ls -l /proc/self/fd — lists this process's open FDs after exec (client sockets not inherited; close-on-exec).",
+    help: "Sends: help — lists admin verbs: status, cache stats|flush, exec, topics, shutdown.",
+    shutdown:
+        "Sends: shutdown — graceful stop: no new accepts, drain active connections (deadline), flush log, reap children, join worker.",
+};
+
 type Feature = {
     id: string;
     label: string;
