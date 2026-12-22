@@ -478,7 +478,7 @@ def make_handler(view: LiveView):
 
 def main():
     if not os.path.isdir(UI_BUILD):
-        sys.exit("UI not built. Run:  make viz-ui")
+        sys.exit("UI not built. Run:  make ui")
 
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--port", type=int, default=8088, help="webshell HTTP port")

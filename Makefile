@@ -1,4 +1,14 @@
 # CS 3404 capstone — Christian Dennis, 3729509
+#
+#   make           ./webshell (sanitizers)
+#   make release   ./webshell-release
+#   make test      cache_test + Python suite
+#   make demo-slow slow-client EAGAIN demo
+#   make ui          rebuild viz dashboard (Node 18+)
+#   make live        ui + python3 viz/run.py  (ARGS='--port …')
+#   make stop        kill stale viz/run.py / ports 8088 8090
+#   make package     D2L tarball (release + prebuilt ui)
+#   make clean
 
 CC       := gcc
 CFLAGS   := -std=c11 -Wall -Wextra -Werror -pedantic -g -fsanitize=address,undefined -pthread
@@ -14,7 +24,7 @@ RELEASE_OBJS := $(SRCS:src/%.c=build/release/%.o)
 
 NODE_BIN ?= $(HOME)/.local/node-v22.12.0-linux-x64/bin
 
-.PHONY: all release test demo-slow ui viz-ui live live-view stop package clean
+.PHONY: all release test demo-slow ui live stop package clean
 
 all: webshell
 
@@ -45,17 +55,17 @@ test: webshell build/debug/cache_test
 demo-slow: webshell
 	python3 tests/slow_client_demo.py
 
-ui viz-ui:
+ui:
 	PATH="$(NODE_BIN):$$PATH" bash -c 'cd viz/ui && npm install && npm run build'
 
-live live-view: viz-ui
+live: ui
 	python3 viz/run.py $(ARGS)
 
 stop:
 	-pkill -f '[v]iz/run.py' 2>/dev/null
 	-fuser -k 8088/tcp 8090/tcp 2>/dev/null
 
-package: clean release viz-ui
+package: clean release ui
 	rm -rf /tmp/$(PACKAGE_NAME) $(PACKAGE_NAME).tar.gz
 	mkdir -p /tmp/$(PACKAGE_NAME)
 	rsync -a \
@@ -63,15 +73,18 @@ package: clean release viz-ui
 		--exclude '.gitignore' \
 		--exclude '.gitattributes' \
 		--exclude '.local' \
-		--exclude 'build' \
-		--exclude 'webshell' \
+		--exclude '.vscode' \
+		--exclude '/build/' \
+		--exclude '/webshell' \
 		--exclude 'access.log' \
 		--exclude '*.tar.gz' \
 		--exclude 'docs' \
 		--exclude 'secret.txt' \
 		--exclude '*:Zone.Identifier' \
-		--exclude 'tests/__pycache__' \
+		--exclude '__pycache__' \
+		--exclude '*.pyc' \
 		--exclude 'viz/ui/node_modules' \
+		--exclude 'viz/postman' \
 		./ /tmp/$(PACKAGE_NAME)/
 	tar -C /tmp -czf $(PACKAGE_NAME).tar.gz $(PACKAGE_NAME)
 	@ls -lh $(PACKAGE_NAME).tar.gz
